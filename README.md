@@ -5,6 +5,10 @@
 One pattern, four playheads, each with its own speed, direction, transpose and
 MIDI channel. Replaces the official firmware until you install that again.
 
+New here? [Install it](#install), then follow [Your first fugue](#your-first-fugue).
+
+![The screen and pads in different modes](docs/preview.png)
+
 Runs on the MK1 and plays over USB MIDI. **Nothing is saved: patterns are gone at
 power-off.**
 
@@ -23,6 +27,52 @@ Instruments does not support it.
 
 To go back to the official firmware, do the same with the official update. The
 fugue machine doesn't touch the projects saved on the OXI ONE.
+
+## Your first fugue
+
+It takes about five minutes. You need a synth on USB or TRS MIDI, or a computer
+with a soft synth.
+
+**1. Hear one playhead.** Set the synth to MIDI channel 1 and press **Play**. The
+OXI ONE starts with a random tune in C minor, and a red column walks over the
+white notes. That is playhead 1. Press **Random** until you hear a tune you like.
+
+**2. Add a second voice.** Hold **Mute** and press **2**. A green column joins in,
+reading the same notes at half the speed and an octave lower. It sends on channel
+2. With a single synth, press **2** to select it and turn **encoder 4** down to
+channel 1.
+
+**3. Add the other two.** Hold **Mute** and press **3**, then **4**. Playhead 3
+(blue) goes backwards, playhead 4 (purple) bounces back and forth in triplets.
+They send on channels 3 and 4.
+
+**4. Make them your own.** Press **1**-**4** to select a playhead and turn:
+
+- encoder 1 for its speed. Try 1/4 on playhead 2 for a slow bass.
+- encoder 2 for its direction
+- encoder 3 to transpose it within the scale. +2 is a third, +4 a fifth.
+- **Shift** + encoder 2 for its octave
+
+**5. Change the key.** Press **Back**, then turn encoder 2 for the key and encoder
+3 for the scale. All playheads follow and the tune stays. Press a playhead's
+number to go back to it.
+
+**6. Edit the tune.** Tap pads to add and remove notes. Press **32** for 32 steps,
+then **Random** to fill them. **Undo** brings the last tune back.
+
+**7. Lock a step.** Hold a pad in a column with a note and turn encoder 4 down to
+50%. The selected playhead now plays that step half of the time; the others still
+always play it. Tap **Shift** while holding to lock CCs instead, such as a filter
+on CC 74.
+
+**8. Break away.** Select a playhead, press its number again and turn encoder 2 to
+`OWN`. It gets its own copy of the tune, in its own colour. Press **Random** and
+only that playhead changes.
+
+Press **Stop** when you are done. Patterns are not saved, so record what you like.
+
+**No sound?** Check that the synth's channel matches `CHAN` on the screen, and
+that macOS isn't asking to allow the accessory.
 
 ## Controls
 
@@ -117,3 +167,9 @@ there is enough new to be worth installing. While in alpha they are called
 
 `./release.sh v0.2.0-alpha notes.md` tests, builds and drafts one on GitHub. Try
 that build on an OXI ONE before you publish the draft.
+
+## License
+
+[MIT](LICENSE). The firmware also contains the OXI ONE MK1 SDK, TinyUSB, ST's HAL,
+CMSIS and the Arm toolchain's C library, under their own licenses; each release
+includes them.
