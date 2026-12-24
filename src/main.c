@@ -140,6 +140,23 @@ static void cover_init(void)
     NVIC_SetPriority(TIM4_IRQn, COVER_PRIORITY);
 }
 
+/* Only watches, for the warning on the screen: the SDK does the switching off. */
+int app_power_held(void)
+{
+    static bool released;       /* at power-on it is still held */
+    static bool held;
+    static uint32_t since;
+    if (HAL_GPIO_ReadPin(PWR_BTN_PORT, PWR_BTN_PIN) != GPIO_PIN_SET) {
+        released = true;
+        held = false;
+        return -1;
+    }
+    if (!released) return -1;
+    if (!held) since = system_millis();
+    held = true;
+    return (int)(system_millis() - since);
+}
+
 static void run_save(void)
 {
     static uint32_t since;

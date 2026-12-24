@@ -17,6 +17,7 @@ void cv_set_mv(int c, int32_t mv) { (void)c; (void)mv; }
 void gates_set(uint8_t m) { (void)m; }
 
 app_t app;
+const char *const version_name = "V0.2.0-ALPHA, NEWER", *const version_build = "1A2B3C4";
 static uint8_t oled[8][128], pads[8][16][3];
 static bool held[16][8], down[BTN_COUNT], leds[LED_BUTTON_COUNT];
 static control_event_t queue[8]; static int queued; static int enc[4];
@@ -36,6 +37,8 @@ uint32_t system_millis(void) { return ms; }
 void app_play(void) { fugue_start(&app.f); }
 void app_stop(void) { fugue_stop(&app.f); }
 void app_silence(void) {}
+static int power_held = -1;
+int app_power_held(void) { return power_held; }
 void app_cover(bool on) { (void)on; }
 static void send(uint8_t a, uint8_t b, uint8_t c) { (void)a; (void)b; (void)c; }
 
@@ -44,11 +47,15 @@ static void with(button_t hold, button_t b) { down[hold] = true; tap(b); down[ho
 static void touch(int x, int y, bool on) { held[x][y] = on; queue[queued++] = (control_event_t){.is_pad = true, .pressed = on, .x = (uint8_t)x, .y = (uint8_t)y, .time = ms}; ui_input(); }
 static void pad(int x, int y) { touch(x, y, true); ms += 80; touch(x, y, false); }
 static void turn(int i, int by) { enc[i] = by; ui_input(); }
+static bool h1_menu_is_random(void);
 static void draw(void) { for (int i = 0; i < 5; i++) ui_draw(); }
+
+/* by what encoder 3 does there, and only there */
+static bool h1_menu_is_random(void) { bool a = app.f.accents; fugue_t was = app.f; turn(2, a ? -1 : 1); bool yes = app.f.accents != a; app.f = was; return yes; }
 
 #define W 1000
 #define H 520
-#define SHOTS 12
+#define SHOTS 18
 static uint8_t img[H * SHOTS / 2][W * 2][3];
 static void rect(int s, int x, int y, int w, int h, const uint8_t *c)
 {
@@ -143,6 +150,35 @@ int main(int argc, char **argv)
     assert(!memcmp(&kept_tune, g, sizeof *g) && app.tempo.bpm == bpm && f->running == ran);
     tap(BTN_UNDO); assert(!memcmp(&unsaved, g, sizeof *g) && app.tempo.bpm == 77); tap(BTN_UNDO); assert(!memcmp(&kept_tune, g, sizeof *g));
     tap(BTN_RANDOM); tap(BTN_UNDO); assert(!memcmp(&kept_tune, g, sizeof *g));      /* the last thing done is what is undone */
+
+    /* the randomiser's page, and swing */
+    ms += 5000; tap(BTN_SEQ1); while (f->style != STYLE_STABS) { tap(BTN_BACK); int st = f->style; turn(0, 1); if (f->style == st) turn(0, -1); if (f->style != st) { turn(0, 9); turn(0, -1); assert(f->style == STYLE_STABS); } }
+    tap(BTN_SEQ2); { int st = f->style; turn(0, -1); assert(f->style == st - 1); turn(0, 1); } tap(BTN_SEQ1);
+    turn(2, 1); assert(f->accents); turn(3, 2); assert(f->what == WHAT_RHYTHM); turn(3, -2); f->density = 70; tap(BTN_RANDOM); shot(12);
+    down[BTN_SHIFT] = true; turn(3, 16); int cv = cvout_state(); turn(2, 4); assert((int)cvout_state() == cv && f->heads[0].jump == 20 && !f->heads[1].jump); shot(13); turn(2, -9); assert(!f->heads[0].jump); down[BTN_SHIFT] = false; assert(f->heads[0].swing == 66 && f->heads[1].swing == 50);
+    /* hold Init: only after a whole second, only alone, and Undo brings it all back */
+    ms += 5000; fugue_lock(f, 0, 3, LOCK_CHANCE, 50); pattern_t full = *g; int notes = 0;
+#define NOTES() (notes = 0, ({ for (int i = 0; i < STEPS_MAX; i++) notes += !!g->steps[i]; }), notes)
+    assert(NOTES() > 0); down[BTN_INIT] = true; tap(BTN_INIT); ms += 600; ui_input(); shot(15); down[BTN_INIT] = false; ui_input(); ms += 2000; ui_input(); assert(!memcmp(&full, g, sizeof full));
+    down[BTN_INIT] = true; tap(BTN_INIT); ms += 500; ui_input(); tap(BTN_PLAY); ms += 2000; ui_input(); assert(!memcmp(&full, g, sizeof full)); down[BTN_INIT] = false; ui_input();
+    down[BTN_INIT] = true; tap(BTN_INIT); ms += 1000; ui_input(); assert(NOTES() == 0 && g->length == full.length && !fugue_has_locks(f, 0, 3)); 
+    ms += 3000; tap(BTN_UNDO); assert(!memcmp(&full, g, sizeof full) && fugue_has_locks(f, 0, 3)); down[BTN_INIT] = false; ui_input();
+    down[BTN_SAVE] = true; tap(BTN_SAVE); down[BTN_INIT] = true; tap(BTN_INIT); ms += 2000; ui_input(); down[BTN_INIT] = down[BTN_SAVE] = false; ui_input(); assert(!memcmp(&full, g, sizeof full));
+    /* the version: for two seconds, or until something is pressed */
+    ui_init(); shot(14); uint8_t splash[8][128]; memcpy(splash, oled, sizeof oled); ms += 2100; ui_input(); draw(); assert(memcmp(splash, oled, sizeof oled));
+    ui_init(); draw(); assert(!memcmp(splash, oled, sizeof oled)); tap(BTN_SEQ1); draw(); assert(memcmp(splash, oled, sizeof oled));
+    /* Random: a tap randomises on release, holding or turning opens its menu and leaves the tune alone */
+    ms += 3000; tap(BTN_SEQ2); tap(BTN_SEQ1); if (h1_menu_is_random()) tap(BTN_SEQ1); assert(!h1_menu_is_random()); pattern_t tune = *g;
+    down[BTN_RANDOM] = true; tap(BTN_RANDOM); ms += 100; ui_input(); assert(!memcmp(&tune, g, sizeof tune)); down[BTN_RANDOM] = false; ui_input(); assert(memcmp(&tune, g, sizeof tune) && !h1_menu_is_random());
+    tap(BTN_UNDO); assert(!memcmp(&tune, g, sizeof tune));
+    down[BTN_RANDOM] = true; tap(BTN_RANDOM); ms += 350; ui_input(); assert(h1_menu_is_random()); down[BTN_RANDOM] = false; ui_input(); assert(!memcmp(&tune, g, sizeof tune) && h1_menu_is_random());
+    tap(BTN_SEQ1); assert(!h1_menu_is_random()); int dens = f->density, div = f->heads[0].division;
+    down[BTN_RANDOM] = true; tap(BTN_RANDOM); turn(1, -1); down[BTN_RANDOM] = false; ui_input(); assert(f->density == dens - 5 && f->heads[0].division == div && !memcmp(&tune, g, sizeof tune)); tap(BTN_SEQ1);
+    down[BTN_RANDOM] = true; tap(BTN_RANDOM); tap(BTN_PLAY); assert(memcmp(&tune, g, sizeof tune)); pattern_t once = *g; ms += 1000; ui_input(); down[BTN_RANDOM] = false; ui_input(); assert(!memcmp(&once, g, sizeof once) && !h1_menu_is_random());
+
+    /* the power button: a warning while it is held, and everything as it was after letting go */
+    draw(); uint8_t usual[8][128]; memcpy(usual, oled, sizeof oled); power_held = 150; shot(16); assert(memcmp(usual, oled, sizeof oled));
+    power_held = 390; shot(17); power_held = 5000; draw(); power_held = -1; draw(); assert(!memcmp(usual, oled, sizeof oled));
     if (argc > 1) { FILE *o = fopen(argv[1], "wb"); fprintf(o, "P6 %d %d 255\n", W * 2, H * SHOTS / 2); fwrite(img, 1, sizeof img, o); fclose(o); }
     puts("buttons and menus passed");
 }

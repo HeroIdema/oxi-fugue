@@ -10,7 +10,7 @@
 #define VERSION     1               /* change it only when older saves can't be read any more */
 #define SLOT_SIZE   (2 * STORAGE_SECTOR_SIZE)
 
-/* As stored. New fields go at the end: an older, shorter save then leaves those settings alone. */
+/* As stored. New fields go at the end: an older, shorter save then loads with zeros there. */
 typedef struct {
     uint32_t magic;
     uint16_t version, size;
@@ -30,8 +30,14 @@ typedef struct {
         uint16_t steps[STEPS_MAX];
     } patterns[PATTERNS];
     uint8_t locks[HEADS][STEPS_MAX][LOCKS];
+
+    /* since v0.3; 0 means the default */
+    uint8_t levels[PATTERNS][STEPS_MAX];
+    uint8_t swing[HEADS], style, what, accents, spare2;
+    uint8_t jump[HEADS];
 } save_t;
 _Static_assert(sizeof(save_t) <= SLOT_SIZE, "a save must fit its slot");
+_Static_assert(offsetof(save_t, levels) == 5500, "saves from v0.2 end here");
 
 static bool available;
 static uint32_t base;               /* of slot 0 */
@@ -81,6 +87,9 @@ static void take(save_t *s)
     s->scale = f->scale;
     s->octave = f->octave;
     s->density = f->density;
+    s->style = f->style;
+    s->what = f->what;
+    s->accents = f->accents;
     for (int i = 0; i < HEADS; i++) {
         const head_t *h = &f->heads[i];
         s->heads[i].on = h->on;
@@ -92,6 +101,8 @@ static void take(save_t *s)
         s->heads[i].channel = h->channel;
         s->heads[i].gate = h->gate;
         s->heads[i].velocity = h->velocity;
+        s->swing[i] = h->swing;
+        s->jump[i] = h->jump;
         memcpy(s->heads[i].cc, h->cc, sizeof(h->cc));
         memcpy(s->heads[i].cc_value, h->cc_value, sizeof(h->cc_value));
         memcpy(s->locks[i], h->locks, sizeof(h->locks));
@@ -99,6 +110,7 @@ static void take(save_t *s)
     for (int i = 0; i < PATTERNS; i++) {
         s->patterns[i].length = f->patterns[i].length;
         memcpy(s->patterns[i].steps, f->patterns[i].steps, sizeof(f->patterns[i].steps));
+        memcpy(s->levels[i], f->patterns[i].levels, sizeof(s->levels[i]));
     }
 }
 
@@ -130,10 +142,14 @@ static void apply(const save_t *s)
     f->scale = (uint8_t)in(s->scale, 0, SCALE_COUNT - 1);
     f->octave = (uint8_t)in(s->octave, 0, 7);
     f->density = (uint8_t)in(s->density, 10, 100);
+    f->style = (uint8_t)in(s->style, 0, STYLE_COUNT - 1);
+    f->what = (uint8_t)in(s->what, 0, WHAT_COUNT - 1);
+    f->accents = s->accents != 0;
     for (int i = 0; i < PATTERNS; i++) {
         int length = in(s->patterns[i].length / PAGE_STEPS * PAGE_STEPS, i == GLOBAL ? PAGE_STEPS : 0, STEPS_MAX);
         f->patterns[i].length = (uint8_t)length;    /* 0: that playhead never had its own */
         memcpy(f->patterns[i].steps, s->patterns[i].steps, sizeof(f->patterns[i].steps));
+        for (int step = 0; step < STEPS_MAX; step++) f->patterns[i].levels[step] = (uint8_t)in(s->levels[i][step], 0, 127);
     }
     for (int i = 0; i < HEADS; i++) {
         head_t *h = &f->heads[i];
@@ -143,6 +159,8 @@ static void apply(const save_t *s)
         h->octave = (int8_t)in(s->heads[i].octave, -3, 3);
         h->channel = (uint8_t)in(s->heads[i].channel, 0, 15);
         h->gate = (uint8_t)in(s->heads[i].gate, 5, 100);
+        h->jump = (uint8_t)in(s->jump[i], 0, 100);
+        h->swing = (uint8_t)in(s->swing[i], SWING_MIN, SWING_MAX);
         h->velocity = (uint8_t)in(s->heads[i].velocity, 1, 127);
         memcpy(h->locks, s->locks[i], sizeof(h->locks));
         for (int c = 0; c < CCS; c++) {
@@ -272,10 +290,7 @@ bool saves_load(int slot)
     }
     app_cover(false);
     if (!good) return false;
-    if (s->size < sizeof(*s)) {     /* an older save: what it lacks stays as it is now */
-        size_t size = s->size;
-        memcpy((uint8_t *)s + size, (const uint8_t *)&before + size, sizeof(*s) - size);
-    }
+    if (s->size < sizeof(*s)) memset((uint8_t *)s + s->size, 0, sizeof(*s) - s->size);     /* an older save */
     apply(s);
     current = slot;
     can_undo = true;

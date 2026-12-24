@@ -65,7 +65,11 @@ int main(void)
         fugue_start(&f);
         for (int k = 0; k < 400; k++) {
             head_t *h = &f.heads[rand() % 4]; int i = (int)(h - f.heads);
-            switch (rand() % 20) {
+            switch (rand() % 24) {
+            case 23: h->jump = (uint8_t)(rand() % 101); break;
+            case 20: h->swing = (uint8_t)(50 + rand() % 26); break;
+            case 21: f.style = (uint8_t)(rand() % STYLE_COUNT); f.what = (uint8_t)(rand() % WHAT_COUNT); f.accents = rand() % 2; break;
+            case 22: fugue_clear(&f, fugue_pattern_of(&f, i)); break;
             case 19: h->octave = (int8_t)(rand() % 7 - 3); break;
             case 13: case 14: case 15: fugue_lock(&f, i, rand() % 128, rand() % LOCKS, rand() % 300 - 100); break;
             case 16: fugue_unlock(&f, i, rand() % 128, rand() % LOCKS); break;
@@ -173,6 +177,69 @@ int main(void)
     cvout_enable(&f, false); assert(!gate_now && !cv_mv[0] && !cv_mv[4] && cvout_state() == CVOUT_OFF);
     cvout_enable(&f, true); cvout_update(&f, now_us); assert(cv_mv[0] == -1917); fugue_stop(&f); cvout_enable(&f, false);
 
+    /* swing: the second of two steps comes later, the pair stays in time; changing it never drops or doubles a step */
+    fugue_init(&f, 1, send); f.heads[0].swing = 66; f.heads[1].on = true; f.heads[1].division = 10; fugue_start(&f);
+    int at[2] = {-1, -1}, took[2] = {0, 0}, first[2][6];
+    for (int t = 0; t < 24 * 6; t++) { run(1); for (int i = 0; i < 2; i++) if (f.heads[i].pos != at[i]) { at[i] = f.heads[i].pos; first[i][took[i]++] = t; } }
+    for (int k = 0; k < 6; k++) assert(first[1][k] == k * 24 && first[0][k] == k / 2 * 48 + k % 2 * 31);
+    fugue_stop(&f);
+    for (uint32_t seed = 1; seed <= 100; seed++) {
+        fugue_init(&f, seed, send); srand(seed); f.patterns[GLOBAL].length = 128; f.heads[0].division = (uint8_t)(rand() % DIV_COUNT); fugue_start(&f);
+        int d = div_ticks[f.heads[0].division], total = 100 * 2 * d;
+        for (int t = 0; t < total; t++) { int p = f.heads[0].pos; if (rand() % 5 == 0) f.heads[0].swing = (uint8_t)(50 + rand() % 26); run(1); int m = (f.heads[0].pos - p + 128) % 128; assert(m <= 1);
+            if ((t + 1) % (2 * d) == 0) assert(f.heads[0].pos == ((t + 1) / d - 1) % 128); }
+        fugue_stop(&f);
+    }
+
+    /* the random styles, in every scale, length and density */
+    for (uint32_t seed = 1; seed <= 6000; seed++) {
+        fugue_init(&f, seed * 7919, send); pattern_t *p = &f.patterns[GLOBAL];
+        f.scale = (uint8_t)(seed % SCALE_COUNT); f.style = (uint8_t)(seed / 13 % STYLE_COUNT); f.density = (uint8_t)(10 + seed % 19 * 5); p->length = (uint8_t)(16 * (1 + seed / 7 % 8));
+        fugue_randomize(&f, GLOBAL); int n = 0, most = 0;
+        assert(p->steps[0] || f.style == STYLE_STABS);
+        for (int s = 0; s < 128; s++) {
+            uint16_t v = p->steps[s]; assert(!p->levels[s]); if (s >= p->length) { assert(!v); continue; }
+            int notes_here = __builtin_popcount(v); n += !!v; if (notes_here > most) most = notes_here;
+            for (int d = 0; d < 16; d++) if (v >> d & 1) {
+                assert(d < 8 || f.scale == SCALE_COUNT - 1 || f.style == STYLE_ARP);
+                int st = fugue_note(&f, d) % 12; if (f.style == STYLE_CHORD) assert(st == 0 || st == 3 || st == 4 || st == 7);
+            }
+        }
+        assert(n >= p->length / 16 && most == 1);
+        /* one thing at a time */
+        pattern_t was = *p; f.style = (uint8_t)(rand() % STYLE_COUNT); f.what = WHAT_PITCH; fugue_randomize(&f, GLOBAL);
+        for (int s = 0; s < 128; s++) assert(!p->steps[s] == !was.steps[s]);
+        was = *p; f.what = WHAT_RHYTHM; fugue_randomize(&f, GLOBAL); int from = -1;
+        for (int s = 0; s < p->length; s++) if (p->steps[s]) { do from = (from + 1) % p->length; while (!was.steps[from]); assert(p->steps[s] == was.steps[from]); }
+        was = *p; f.what = WHAT_VELOCITY; fugue_randomize(&f, GLOBAL); assert(!memcmp(was.steps, p->steps, sizeof was.steps));
+        for (int s = 0; s < p->length; s++) { assert(p->levels[s] >= 40 && p->levels[s] <= 125); if (s % 8 == 0 && s % 16 + 1 < 16) assert(p->levels[s] > p->levels[s + 1]); }
+        was = *p; f.what = WHAT_PITCH; fugue_randomize(&f, GLOBAL); assert(!memcmp(was.levels, p->levels, sizeof was.levels));       /* keeps the groove */
+        fugue_vary(&f, GLOBAL); f.what = WHAT_ALL; fugue_randomize(&f, GLOBAL); assert(!p->levels[0]);
+        fugue_clear(&f, GLOBAL); f.what = WHAT_PITCH; fugue_randomize(&f, GLOBAL); int some = 0; for (int s = 0; s < p->length; s++) some += !!p->steps[s]; assert(some);   /* nothing to keep: all new */
+    }
+    /* octave jumps: as often as asked, exactly an octave, only that playhead, and the pattern stays */
+    for (int pct = 0; pct <= 100; pct += 25) {
+        fugue_init(&f, 5, send); fugue_clear(&f, GLOBAL); for (int s = 0; s < 16; s++) f.patterns[GLOBAL].steps[s] = 1; pattern_t was = f.patterns[GLOBAL];
+        f.heads[1].on = true; f.heads[1].division = f.heads[0].division; f.heads[1].transpose = 0; f.heads[0].jump = (uint8_t)pct; int low = fugue_note(&f, 0), up = 0; fugue_start(&f);
+        for (int k = 0; k < 4000; k++) { run(1); assert(f.heads[1].top_note == low && (f.heads[0].top_note == low || f.heads[0].top_note == low + 12)); up += f.heads[0].top_note != low; run(23); }
+        assert(up >= 40 * pct - 150 && up <= 40 * pct + 150 && (pct || !up)); assert(!memcmp(&was, &f.patterns[GLOBAL], sizeof was)); fugue_stop(&f);
+    }
+    /* never past the last MIDI note */
+    f.octave = 7; f.heads[0].octave = 3; f.heads[0].jump = 100; f.patterns[GLOBAL].steps[0] = 0xFFFF; fugue_start(&f); run(24); fugue_stop(&f); f.octave = 3;
+
+    /* shared by playheads: the chord styles stay on one chord; alone they move */
+    for (int st = STYLE_ARP; st <= STYLE_STABS; st++) { int moves[2] = {0, 0}, wide = 0; for (uint32_t seed = 1; seed <= 300; seed++) { int both = seed % 2;
+        fugue_init(&f, seed * 7919, send); f.style = (uint8_t)st; f.patterns[GLOBAL].length = 32; f.heads[1].on = both; if (!both && seed % 3 == 0) { f.heads[1].on = true; fugue_set_own(&f, 1, true); }
+        fugue_randomize(&f, GLOBAL); bool other = false; int hi = 0;
+        for (int s = 0; s < 32; s++) for (int d = 0; d < 16; d++) if (f.patterns[GLOBAL].steps[s] >> d & 1) { int q = fugue_note(&f, d) % 12; other = other || (q != 0 && q != 3 && q != 7); if (d > hi) hi = d; }
+        moves[both] += other; wide += hi >= 8;
+        for (int v = 0; v < 20; v++) fugue_vary(&f, GLOBAL); }
+        assert(moves[1] == 0 && moves[0] > 100); if (st == STYLE_ARP) assert(wide > 100 && wide < 200); }
+    /* levels scale the playhead's velocity; a lock wins */
+    fugue_init(&f, 1, send); fugue_clear(&f, GLOBAL); f.patterns[GLOBAL].steps[0] = 1; f.patterns[GLOBAL].levels[0] = 50; f.heads[0].velocity = 90;
+    fugue_start(&f); run(1); assert(last_vel == 45); f.patterns[GLOBAL].levels[0] = 120; f.heads[0].velocity = 127; fugue_start(&f); run(1); assert(last_vel == 127);
+    fugue_lock(&f, 0, 0, LOCK_VELOCITY, 9); fugue_start(&f); run(1); assert(last_vel == 9); fugue_stop(&f);
+
     /* own pattern starts as a copy, then is independent */
     fugue_init(&f, 1, send); fugue_set_own(&f, 2, true); assert(!memcmp(&f.patterns[2], &f.patterns[GLOBAL], sizeof(pattern_t)));
     uint16_t g = f.patterns[GLOBAL].steps[3]; f.patterns[2].steps[3] ^= 1; assert(f.patterns[GLOBAL].steps[3] == g);
@@ -201,7 +268,7 @@ int main(void)
         now += 5000000; tempo_listen(&t, now); assert(!tempo_heard(&t, now));              /* back after a pause: not the old one */
     }
 
-    if (getenv("SHOW")) for (uint32_t s = 1; s <= 3; s++) { fugue_init(&f, s * 991, send); f.patterns[GLOBAL].length = 32; fugue_randomize(&f, GLOBAL);
-        for (int i = 0; i < 32; i++) { uint16_t v = f.patterns[GLOBAL].steps[i]; int q = v ? fugue_note(&f, __builtin_ctz(v)) : 0; if (v) printf("%-3s", root_names[q % 12]); else printf(".  "); if (i % 8 == 7) printf("| "); } puts(""); }
+    if (getenv("SHOW")) for (int st = 0; st < STYLE_COUNT; st++) for (uint32_t sd = 1; sd <= 2; sd++) { fugue_init(&f, sd * 991 + (uint32_t)st, send); f.style = (uint8_t)st; f.patterns[GLOBAL].length = 32; fugue_randomize(&f, GLOBAL); printf("%-6s", style_names[st]);
+        for (int i = 0; i < 32; i++) { uint16_t v = f.patterns[GLOBAL].steps[i]; char b[16] = "."; int o = 0; for (int d = 0; d < 16; d++) if (v >> d & 1) o += snprintf(b + o, sizeof b - (size_t)o, "%s", root_names[fugue_note(&f, d) % 12]); printf("%-*s", 3, b); if (i % 8 == 7) printf("| "); } puts(""); }
     puts("all tests passed");
 }

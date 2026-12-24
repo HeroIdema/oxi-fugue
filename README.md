@@ -82,6 +82,7 @@ that macOS isn't asking to allow the accessory.
 | Press | Does |
 |---|---|
 | Play / Stop | start from the top (also restarts while playing) / stop |
+| Power button | hold for 0.4 seconds to switch off; the screen warns, and letting go sooner keeps it on |
 | 1-4 | select a playhead; again for its next menu page (3) |
 | Mute + 1-4 | turn a playhead on or off |
 | 16 / 32 / 48 / 64 | show that page, extending the pattern if it is shorter |
@@ -91,16 +92,20 @@ that macOS isn't asking to allow the accessory.
 | Hold pads + encoders | parameter locks for those steps, see below |
 | Shift + encoder 1 | scroll the pads up and down |
 | Shift + encoder 2 | the selected playhead's octave, -3 to +3 |
-| Random | a new tune in the current key |
+| Random | new notes in the current key, in the chosen style |
+| Hold Random | its settings, see below. Turning an encoder meanwhile works at once |
 | Shift + Random | small changes to the tune |
 | Undo | undo the last random, paste, clear or load; again to redo |
 | Hold Save + top row of pads | save to one of 16 slots, see below |
 | Hold Load + top row of pads | load a slot, also while playing |
 | Copy, Paste | copy and paste the notes on the pads |
-| Shift + Paste | clear them, and the selected playhead's locks |
-| Shift + LFO | CV and gate outputs (experimental) on or off, also Shift + encoder 3 |
+| Hold Init for a second | clear the notes on the pads and the selected playhead's locks; Undo brings them back |
+| Shift + Paste | the same, at once |
+| Shift + LFO | CV and gate outputs (experimental) on or off |
+| Shift + encoder 3 | octave jump: how often the selected playhead plays a step an octave higher |
+| Shift + encoder 4 | the selected playhead's swing, 50% (straight) to 75% |
 | Mod | the pads follow the selected playhead, or stay on a page |
-| Back | song menu (two pages), then back to the playhead |
+| Back | song menu (two pages) and random menu, then back to the playhead |
 
 | Menu | Encoder 1 | 2 | 3 | 4 |
 |---|---|---|---|---|
@@ -109,7 +114,48 @@ that macOS isn't asking to allow the accessory.
 | Playhead, page 3 | CC A value | CC B value | CC C value | CC D value |
 | Playhead, page 3, with Shift | its number | its number | its number | its number |
 | Song | tempo (`SYNC`: the incoming one) | key | scale | octave of all playheads |
-| Song, page 2 | density of random tunes | clock: internal / MIDI | send clock | port: both / USB / TRS |
+| Song, page 2 | CV and gate on / off | clock: internal / MIDI | send clock | port: both / USB / TRS |
+| Random | style | density | random velocities | what to change |
+
+At power-on the screen shows the version, a build number and the slot it loaded. A
+version with `NEWER` was built after that release.
+
+## Randomising
+
+Hold Random until the screen says `RANDOM`, choose a style and tap Random. The
+page stays open until you press the selected playhead's number.
+
+| Style | Makes |
+|---|---|
+| `TUNE` | a melody with a motif that returns and comes home |
+| `CHORD` | the same, with only notes of the home chord: safe with any playhead settings |
+| `ARP` | an arpeggio over four chords: close together, or wide over two octaves |
+| `BASS` | roots, fifths and octaves of four chords |
+| `STABS` | short, punchy riffs of single notes from four chords |
+| `EUCLI` | evenly spread hits, with a few notes that go round at their own length |
+
+- `DENS`: how many notes.
+- `VELOC`: `ON` gives new notes a groove, with strong beats louder. It scales the
+  playhead's own velocity. Louder notes are brighter on the pads.
+- `WHAT`: `ALL`, or only the `PITCH`, `RHYTH`m or `VELOC`ity, keeping the rest.
+- Playheads that share a pattern are in different places, so changing chords would
+  clash. If more than one that is on reads the pattern, `ARP`, `BASS` and `STABS`
+  stay on the home chord. Turn the playheads on first, then randomise.
+- Scales without seven notes always stay on their home chord.
+- With separate patterns (`OWN`) each playhead can have its own style: bass on
+  one, an arp on the next. 1-4 keep this page open; press the selected one again
+  to leave it.
+
+## Swing
+
+Swing delays every second step of one playhead: 50% is straight, 66% is a triplet
+feel. MIDI clock stays straight, so other gear keeps in time.
+
+## Octave jumps
+
+`JUMP` is the chance that a playhead plays a step an octave higher. It is rolled
+again every time, so the tune keeps changing while the pattern stays as it is.
+Try 10 to 20%.
 
 ## Saving and loading
 
@@ -127,6 +173,7 @@ settings. Only CV and gate always start off. Hold Save or Load to see the slots:
 - Switching on loads the slot you saved most recently.
 - Notes, MIDI clock and CV keep running while it saves or loads.
 - MIDI clock always goes out first, ahead of notes and CCs that still wait.
+- Saves from v0.2.0-alpha still load, without swing, octave jumps or random velocities.
 - Loading replaces what you had. Undo brings it back.
 
 ## Parameter locks
@@ -169,7 +216,7 @@ Off until you press Shift + LFO; the `cv gate` light shows that it is on.
   that move by octaves.
 - Gates are 5 V. Velocity is 0 to 5 V and stays until the next note.
 - A step with several notes plays its highest one. MIDI still gets all of them.
-- Hold Shift to see `CV`: `UNCAL` means that the OXI ONE's factory calibration
+- The second song page shows `CV`: `UNCAL` means that the OXI ONE's factory calibration
   wasn't found, so tuning is off; `ERROR` that the outputs don't answer.
 
 ## Following another device
@@ -184,7 +231,8 @@ one clock source: two at once count double.
 White notes: the global pattern. Coloured notes: the playhead's own (1 red,
 2 green, 3 blue, 4 purple). Playheads are columns in their colour. The pads show
 the playheads that read the pattern on display; the screen shows all four. The
-root of the key glows faintly.
+root of the key glows faintly. A faint white pad in the top or bottom row means that
+there are notes beyond it: Shift + encoder 1 scrolls.
 
 ## Build, test, flash
 
@@ -211,15 +259,6 @@ Any program can send the update mode message, over USB MIDI only:
 
 It comes from the SDK's `debug_init()`, which also lets the computer read the
 OXI ONE's memory, and restarts in update mode by itself after three crashes in a row.
-
-### Releases
-
-Changes go to `main` without a version. A version is only made now and then, when
-there is enough new to be worth installing. While in alpha they are called
-`v0.1.0-alpha`, `v0.2.0-alpha` and so on, and are marked as pre-releases.
-
-`./release.sh v0.2.0-alpha notes.md` tests, builds and drafts one on GitHub. Try
-that build on an OXI ONE before you publish the draft.
 
 ## License
 

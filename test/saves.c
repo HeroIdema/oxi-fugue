@@ -28,11 +28,12 @@ static void scramble(uint32_t seed)
     srand(seed); fugue_t *f = &app.f;
     app.tempo.bpm = (uint16_t)(20 + rand() % 281); app.clock_out = rand() % 2; app.ports = (uint8_t)(rand() % PORTS_COUNT);
     f->root = (uint8_t)(rand() % 12); f->scale = (uint8_t)(rand() % SCALE_COUNT); f->octave = (uint8_t)(rand() % 8); f->density = (uint8_t)(10 + rand() % 91);
+    f->style = (uint8_t)(rand() % STYLE_COUNT); f->what = (uint8_t)(rand() % WHAT_COUNT); f->accents = rand() % 2;
     f->patterns[GLOBAL].length = (uint8_t)(16 * (1 + rand() % 8)); fugue_randomize(f, GLOBAL);
     for (int i = 0; i < HEADS; i++) {
         head_t *h = &f->heads[i];
         h->division = (uint8_t)(rand() % DIV_COUNT); h->direction = (uint8_t)(rand() % DIR_COUNT); h->transpose = (int8_t)(rand() % 29 - 14);
-        h->octave = (int8_t)(rand() % 7 - 3); h->channel = (uint8_t)(rand() % 16); h->gate = (uint8_t)(5 + rand() % 96); h->velocity = (uint8_t)(1 + rand() % 127);
+        h->octave = (int8_t)(rand() % 7 - 3); h->channel = (uint8_t)(rand() % 16); h->gate = (uint8_t)(5 + rand() % 96); h->velocity = (uint8_t)(1 + rand() % 127); h->swing = (uint8_t)(50 + rand() % 26); h->jump = (uint8_t)(rand() % 101);
         for (int c = 0; c < CCS; c++) { fugue_set_cc(f, i, c, rand() % 120); fugue_set_cc_value(f, i, c, rand() % 129 - 1); }
         for (int k = 0; k < 100; k++) fugue_lock(f, i, rand() % 128, rand() % LOCKS, rand() % 200 - 50);
         fugue_set_own(f, i, rand() % 2); if (h->own) { f->patterns[i].length = (uint8_t)(16 * (1 + rand() % 8)); fugue_randomize(f, i); }
@@ -43,12 +44,12 @@ static void scramble(uint32_t seed)
 static void same(const app_t *a, const app_t *b)
 {
     assert(a->tempo.bpm == b->tempo.bpm && a->tempo.external == b->tempo.external && a->clock_out == b->clock_out && a->ports == b->ports);
-    assert(a->f.root == b->f.root && a->f.scale == b->f.scale && a->f.octave == b->f.octave && a->f.density == b->f.density);
+    assert(a->f.root == b->f.root && a->f.scale == b->f.scale && a->f.octave == b->f.octave && a->f.density == b->f.density && a->f.style == b->f.style && a->f.what == b->f.what && a->f.accents == b->f.accents);
     assert(!memcmp(a->f.patterns, b->f.patterns, sizeof a->f.patterns));
     for (int i = 0; i < HEADS; i++) {
         const head_t *x = &a->f.heads[i], *y = &b->f.heads[i];
         assert(x->on == y->on && x->own == y->own && x->division == y->division && x->direction == y->direction && x->transpose == y->transpose);
-        assert(x->octave == y->octave && x->channel == y->channel && x->gate == y->gate && x->velocity == y->velocity);
+        assert(x->octave == y->octave && x->channel == y->channel && x->gate == y->gate && x->velocity == y->velocity && x->swing == y->swing && x->jump == y->jump);
         assert(!memcmp(x->cc, y->cc, sizeof x->cc) && !memcmp(x->cc_value, y->cc_value, sizeof x->cc_value) && !memcmp(x->locks, y->locks, sizeof x->locks));
     }
 }
@@ -102,17 +103,27 @@ int main(void)
     erases_left = 32; assert(finish() == SAVE_DONE); fresh(3); assert(saves_load(8)); same(&app, &was);
 
     /* power fails at every point of a save: never a wrong load, the others stay, and it can be saved again */
-    for (int p = 0; p < 26; p++) {
+    for (int p = 0; p < 30; p++) {
         erases_left = 32; power = p; assert(saves_start(9)); save_status_t s = finish(); power = -1;
-        assert(s == SAVE_DONE || s == SAVE_FAILED); if (p == 25) assert(s == SAVE_DONE);
+        assert(s == SAVE_DONE || s == SAVE_FAILED); if (p == 29) assert(s == SAVE_DONE);
         fresh(4); assert(saves_init()); if (saves_load(9)) assert(app.f.patterns[GLOBAL].length >= 16);
         assert(saves_slot(8) == SLOT_USED && saves_slot(10) == SLOT_USED && saves_load(8));
         assert(saves_start(9) && finish() == SAVE_DONE);
     }
 
+    /* a save from v0.2.0-alpha: 5500 bytes, without levels, swing and the randomiser's settings */
+    enum { OLD = 5500 };
+    erases_left = 32; fresh(8); scramble(8); assert(saves_start(11) && finish() == SAVE_DONE); was = app;
+    uint8_t *old = flash + base + 11 * 8192; old[6] = OLD & 255; old[7] = OLD >> 8; memset(old + OLD, 0xFF, 8192 - OLD);
+    uint32_t crc = ~0u; for (int i = 0; i < OLD; i++) { if (i >= 12 && i < 16) continue; crc ^= old[i]; for (int b = 0; b < 8; b++) crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0); } crc = ~crc; memcpy(old + 12, &crc, 4);
+    scramble(9); assert(saves_init() && saves_slot(11) == SLOT_USED && saves_load(11));
+    for (int i = 0; i < HEADS; i++) { assert(app.f.heads[i].swing == 50 && app.f.heads[i].jump == 0 && app.f.heads[i].velocity == was.f.heads[i].velocity && !memcmp(app.f.heads[i].locks, was.f.heads[i].locks, sizeof was.f.heads[i].locks)); }
+    for (int i = 0; i < PATTERNS; i++) { assert(!memcmp(app.f.patterns[i].steps, was.f.patterns[i].steps, sizeof was.f.patterns[i].steps)); for (int k = 0; k < STEPS_MAX; k++) assert(!app.f.patterns[i].levels[k]); }
+    assert(app.f.style == STYLE_TUNE && !app.f.accents && app.f.what == WHAT_ALL);
+
     /* damage: one flipped bit anywhere is noticed */
     for (int k = 0; k < 300; k++) {
-        uint32_t at = base + 8 * 8192 + (uint32_t)rand() % 5400; flash[at] ^= 4; saves_init(); assert(saves_slot(8) == SLOT_FOREIGN && !saves_load(8)); flash[at] ^= 4;
+        uint32_t at = base + 8 * 8192 + (uint32_t)rand() % 6100; flash[at] ^= 4; saves_init(); assert(saves_slot(8) == SLOT_FOREIGN && !saves_load(8)); flash[at] ^= 4;
     }
     assert(!memcmp(official, flash, base));             /* the rest of the flash is untouched */
     for (uint32_t a = base; a < base + 4 * 8192; a++) assert(flash[a] == (a < base + 3 * 8192 + 5000 ? 0x5A : 0xFF));

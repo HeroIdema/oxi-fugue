@@ -6,6 +6,8 @@ const uint16_t div_ticks[DIV_COUNT] = {384, 192, 144, 128, 96, 72, 64, 48, 36, 3
 const char *const div_names[DIV_COUNT] = {
     "1/1", "1/2", "1/4.", "1/2T", "1/4", "1/8.", "1/4T", "1/8", "1/16.", "1/8T", "1/16", "1/16T", "1/32"};
 const char *const dir_names[DIR_COUNT] = {"FWD", "REV", "BOUNC", "RAND", "DRUNK"};
+const char *const style_names[STYLE_COUNT] = {"TUNE", "CHORD", "ARP", "BASS", "STABS", "EUCLI"};
+const char *const what_names[WHAT_COUNT] = {"ALL", "PITCH", "RHYTH", "VELOC"};
 const char *const root_names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 
 const scale_t scales[SCALE_COUNT] = {
@@ -77,7 +79,11 @@ int fugue_value(const fugue_t *f, int head, int step, int lock)
     const head_t *h = &f->heads[head];
     if (h->locks[step][lock]) return h->locks[step][lock] - LOCK_ZERO;
     switch (lock) {
-    case LOCK_VELOCITY: return h->velocity;
+    case LOCK_VELOCITY: {
+        int level = f->patterns[fugue_pattern_of(f, head)].levels[step];
+        int velocity = level ? h->velocity * level / 100 : h->velocity;
+        return velocity < 1 ? 1 : velocity > 127 ? 127 : velocity;
+    }
     case LOCK_GATE: return h->gate;
     case LOCK_TRANSPOSE: return h->transpose;
     case LOCK_CHANCE: return 100;
@@ -135,7 +141,8 @@ static void send_locked_ccs(fugue_t *f, int head, int step)
     h->cc_locked = now;
 }
 
-static void strike(fugue_t *f, int head, int step, uint16_t degrees)
+/* length: ticks until the playhead's next step */
+static void strike(fugue_t *f, int head, int step, uint16_t degrees, int length)
 {
     head_t *h = &f->heads[head];
     release(f, h);
@@ -148,6 +155,7 @@ static void strike(fugue_t *f, int head, int step, uint16_t degrees)
     send_locked_ccs(f, head, step);     /* before the note, so it starts with them */
     int transpose = fugue_value(f, head, step, LOCK_TRANSPOSE);
     uint8_t velocity = (uint8_t)fugue_value(f, head, step, LOCK_VELOCITY);
+    bool jump = degrees && h->jump && chance(f, h->jump);
     h->sounding_channel = h->channel;
     for (int d = 0; d < DEGREES; d++) {
         if (!(degrees & 1u << d)) continue;
@@ -155,6 +163,7 @@ static void strike(fugue_t *f, int head, int step, uint16_t degrees)
         if (note < 0) continue;
         note += 12 * h->octave;
         if (note < 0 || note > 127) continue;
+        if (jump && note + 12 <= 127) note += 12;
         uint8_t *held = &f->held[h->channel][note];
         if (*held) f->send((uint8_t)(0x80 | h->channel), (uint8_t)note, 0);   /* strike it again */
         f->send((uint8_t)(0x90 | h->channel), (uint8_t)note, velocity);
@@ -166,7 +175,7 @@ static void strike(fugue_t *f, int head, int step, uint16_t degrees)
         h->struck_velocity = velocity;
         h->strikes++;
     }
-    uint32_t ticks = (uint32_t)div_ticks[h->division] * (uint32_t)fugue_value(f, head, step, LOCK_GATE) / 100;
+    uint32_t ticks = (uint32_t)length * (uint32_t)fugue_value(f, head, step, LOCK_GATE) / 100;
     h->off_in = (uint16_t)(ticks ? ticks : 1);
 }
 
@@ -209,11 +218,23 @@ void fugue_tick(fugue_t *f)
     }
     for (int i = 0; i < HEADS; i++) {
         head_t *h = &f->heads[i];
-        /* On the shared grid: a new speed falls into place. One that is off keeps walking, to come back in time. */
-        if (f->tick % div_ticks[h->division]) continue;
+        /*
+         * On the shared grid: a new speed falls into place. Swing delays every
+         * second step of the grid. Steps are numbered, so that none plays twice
+         * or gets lost when the swing changes. A playhead that is off keeps
+         * walking, to come back in time.
+         */
+        uint32_t pair = 2u * div_ticks[h->division], second = pair * h->swing / 100, phase = f->tick % pair;
+        uint32_t number = f->tick / pair * 2 + (phase >= second);
+        if (h->numbered != h->division) {
+            h->numbered = h->division;
+            h->number = number - (phase == 0 || phase == second);
+        }
+        if ((int32_t)(number - h->number) <= 0) continue;
+        h->number = number;
         const pattern_t *p = &f->patterns[fugue_pattern_of(f, i)];
         h->pos = (int16_t)next_pos(f, h, p->length);
-        strike(f, i, h->pos, p->steps[h->pos]);
+        strike(f, i, h->pos, p->steps[h->pos], (int)(phase >= second ? pair - phase : second - phase));
     }
     f->tick++;
 }
@@ -222,7 +243,11 @@ void fugue_start(fugue_t *f)
 {
     fugue_stop(f);
     f->tick = 0;
-    for (int i = 0; i < HEADS; i++) f->heads[i].pos = -1;
+    for (int i = 0; i < HEADS; i++) {
+        f->heads[i].pos = -1;
+        f->heads[i].number = UINT32_MAX;
+        f->heads[i].numbered = f->heads[i].division;
+    }
     f->running = true;
 }
 
@@ -344,18 +369,14 @@ static void end_on_root(const fugue_t *f, const palette_t *p, int8_t *m)
     m[s] = (int8_t)best;
 }
 
-void fugue_randomize(fugue_t *f, int pattern)
+/* A motif that repeats, answers, shifts and comes home. */
+static void random_tune(fugue_t *f, const palette_t *p, pattern_t *pat)
 {
-    pattern_t *pat = &f->patterns[pattern];
-    palette_t p;
-    palette(f, &p);
-
     int8_t theme[2][MOTIF];     /* the tune's motif, and a second one for long patterns */
-    int at = nearest_chord(f, &p, p.count / 2 - 1 + (int)rnd(f, 3));
-    make_motif(f, &p, theme[0], 0, &at);
-    make_motif(f, &p, theme[1], 0, &at);
+    int at = nearest_chord(f, p, p->count / 2 - 1 + (int)rnd(f, 3));
+    make_motif(f, p, theme[0], 0, &at);
+    make_motif(f, p, theme[1], 0, &at);
 
-    memset(pat->steps, 0, sizeof(pat->steps));
     int units = pat->length / MOTIF;
     for (int u = 0; u < units; u++) {
         const int8_t *t = theme[u / 4 % 2];
@@ -364,17 +385,242 @@ void fugue_randomize(fugue_t *f, int pattern)
         int part = u % 4;
         if (part == 1 || part == 3) {           /* the answer: same start, new ending */
             at = last_note(t, MOTIF / 2, t[0]);
-            make_motif(f, &p, m, MOTIF / 2, &at);
+            make_motif(f, p, m, MOTIF / 2, &at);
         } else if (part == 2) {                 /* the motif again, a little higher or lower */
             int shift = (chance(f, 50) ? 1 : -1) * (1 + (int)rnd(f, 2));
             for (int s = 0; s < MOTIF; s++)
-                if (m[s] != REST) m[s] = (int8_t)clamp(m[s] + shift, 0, p.count - 1);
-            m[0] = (int8_t)nearest_chord(f, &p, m[0]);
+                if (m[s] != REST) m[s] = (int8_t)clamp(m[s] + shift, 0, p->count - 1);
+            m[0] = (int8_t)nearest_chord(f, p, m[0]);
         }
-        if (part == 3 || u == units - 1) end_on_root(f, &p, m);
+        if (part == 3 || u == units - 1) end_on_root(f, p, m);
         for (int s = 0; s < MOTIF; s++)
-            if (m[s] != REST) pat->steps[u * MOTIF + s] = (uint16_t)(1u << p.degree[m[s]]);
+            if (m[s] != REST) pat->steps[u * MOTIF + s] = (uint16_t)(1u << p->degree[m[s]]);
     }
+}
+
+/* ---- Styles that follow chords ---- */
+
+typedef struct {
+    int root;                   /* scale degree; all are in degrees, not places in the palette */
+    int notes[DEGREES], count;  /* its notes on the pads, low to high */
+} chord_t;
+
+static uint16_t bit(int degree) { return (uint16_t)(1u << degree); }
+
+/* The triad on a degree of a 7-note scale. Other scales only have their home chord. */
+static void get_chord(const fugue_t *f, const palette_t *p, int root, chord_t *c)
+{
+    bool seven = scales[f->scale].count == 7;
+    /* Without a perfect fifth it sounds unstable: stay home. */
+    if (!seven || semitone(f, root + 4) - semitone(f, root) != 7) root = 0;
+    c->root = root;
+    c->count = 0;
+    for (int i = 0; i < p->count; i++) {
+        int above = (p->degree[i] - root + 7) % 7;
+        if (seven ? above == 0 || above == 2 || above == 4 : p->chord[i]) c->notes[c->count++] = p->degree[i];
+    }
+}
+
+/*
+ * Four chords that go well after each other, each for 8 steps, or 16 in long
+ * patterns. Playheads that share the pattern are in different places, so they
+ * would play different chords at once: then it stays on the home chord.
+ */
+static void progression(fugue_t *f, const palette_t *p, chord_t chords[4], bool shared)
+{
+    static const uint8_t ways[][4] = {{0, 5, 3, 4}, {0, 3, 5, 4}, {0, 3, 0, 4}, {0, 5, 2, 6}, {0, 4, 5, 3}, {0, 0, 3, 4}};
+    const uint8_t *way = ways[rnd(f, sizeof(ways) / sizeof(ways[0]))];
+    for (int i = 0; i < 4; i++) get_chord(f, p, shared ? 0 : way[i], &chords[i]);
+}
+
+static const chord_t *chord_at(const chord_t chords[4], const pattern_t *pat, int step)
+{
+    return &chords[step / (pat->length <= 32 ? 8 : 16) % 4];
+}
+
+/* Up, down or broken within an octave, on nearly every step. */
+static void close_arp(fugue_t *f, const chord_t chords[4], pattern_t *pat)
+{
+    int shape = (int)rnd(f, 5);
+    bool plays[MOTIF];      /* the same gaps every time */
+    for (int s = 0; s < MOTIF; s++) plays[s] = s == 0 || chance(f, clamp(35 + f->density, 0, s % 2 ? 95 : 100));
+    for (int s = 0; s < pat->length; s++) {
+        const chord_t *c = chord_at(chords, pat, s);
+        int n = c->count, k = s % MOTIF, turn = 2 * n - 2;
+        int broken[4] = {0, n - 1, 1, n - 1};
+        int i = shape == 0 ? k % n : shape == 1 ? n - 1 - k % n
+              : shape == 2 ? (k % turn < n ? k % turn : turn - k % turn)
+              : shape == 3 ? broken[k % 4] : (k * 2) % n;
+        if (plays[k]) pat->steps[s] = bit(c->notes[i]);
+    }
+}
+
+/* Wide and open: every other note of the chord over two octaves, spread evenly in time, so playheads leave each other room. */
+static void wide_arp(fugue_t *f, const chord_t chords[4], pattern_t *pat)
+{
+    int size = scales[f->scale].count, shape = (int)rnd(f, 4), start = (int)rnd(f, 2);
+    int hits = clamp(f->density * 14 / 100 - 1 + (int)rnd(f, 3), 3, 16), turn_ = (int)rnd(f, 16);
+    for (int s = 0, k = start; s < pat->length; s++) {
+        if ((s % 16 * hits + (s % 16 ? turn_ : 0)) % 16 >= hits && s % 16) continue;
+        const chord_t *c = chord_at(chords, pat, s);
+        int notes[DEGREES], n = 0;
+        for (int octave = 0; octave < DEGREES; octave += size)
+            for (int i = 0; i < c->count; i++) {
+                int d = c->notes[i] % size + octave;
+                bool twice = false;
+                for (int j = 0; j < i; j++) twice = twice || c->notes[j] % size == c->notes[i] % size;
+                if (!twice && d < DEGREES && semitone(f, d) <= 24) notes[n++] = d;
+            }
+        for (int i = 1; i < n; i++)     /* low to high */
+            for (int j = i; j > 0 && notes[j - 1] > notes[j]; j--) {
+                int swap = notes[j];
+                notes[j] = notes[j - 1];
+                notes[j - 1] = swap;
+            }
+        int up = (n + 1) / 2, at = k % n;
+        int skip = at < up ? 2 * at : 2 * (n - 1 - at) + 1;     /* 0 2 4 6 5 3 1 */
+        if (shape == 1) skip = n - 1 - skip;                    /* from the top */
+        if (shape == 2) skip = k * 3 % n;                       /* leaps */
+        if (shape == 3) skip = k % 2 ? n - 1 - k / 2 % up : k / 2 % up;     /* low and high in turn */
+        if (shape == 2 && n % 3 == 0) skip = (k * 3 + k / (n / 3)) % n;
+        pat->steps[s] = bit(notes[skip]);
+        k++;
+    }
+}
+
+static void random_arp(fugue_t *f, const palette_t *p, pattern_t *pat, bool shared)
+{
+    chord_t chords[4];
+    progression(f, p, chords, shared);
+    if (chance(f, 50)) close_arp(f, chords, pat);
+    else wide_arp(f, chords, pat);
+}
+
+static void random_bass(fugue_t *f, const palette_t *p, pattern_t *pat, bool shared)
+{
+    static const uint8_t weight[MOTIF] = {100, 8, 28, 50, 22, 10, 50, 22};
+    chord_t chords[4];
+    progression(f, p, chords, shared);
+    int8_t line[MOTIF];     /* REST, 0 the root, 1 the fifth, 2 the octave */
+    for (int s = 0; s < MOTIF; s++) {
+        line[s] = s && !chance(f, clamp(weight[s] * f->density / 50, 0, 95)) ? REST : 0;
+        if (s && line[s] == 0) line[s] = (int8_t)(chance(f, 55) ? 0 : chance(f, 65) ? 1 : 2);
+    }
+    for (int s = 0; s < pat->length; s++) {
+        const chord_t *c = chord_at(chords, pat, s);
+        int what = line[s % MOTIF], root = c->root, fifth = c->notes[0], octave = root;
+        if (what == REST) continue;
+        for (int i = 0; i < c->count; i++) {
+            if ((semitone(f, c->notes[i]) - semitone(f, root) + 12) % 12 == 7) {
+                fifth = c->notes[i];
+                break;
+            }
+        }
+        if (root + scales[f->scale].count <= p->degree[p->count - 1]) octave = root + scales[f->scale].count;
+        pat->steps[s] = bit(what == 0 ? root : what == 1 ? fifth : octave);
+    }
+}
+
+/* Short riffs of one chord note at a time, the same figure on every chord. */
+static void random_stabs(fugue_t *f, const palette_t *p, pattern_t *pat, bool shared)
+{
+    /* Bit n: a hit on step n of 8. From sparse to busy. */
+    static const uint8_t rhythms[] = {0x01, 0x01, 0x41, 0x09, 0x44, 0x21, 0x49, 0x29, 0x4A, 0x49, 0x6D, 0x55};
+    int count = sizeof(rhythms);
+    chord_t chords[4];
+    progression(f, p, chords, shared);
+    int middle = f->density * count / 110;
+    uint8_t rhythm = rhythms[clamp(middle - 2 + (int)rnd(f, 5), 0, count - 1)];
+    uint8_t answer = rhythms[clamp(middle - 2 + (int)rnd(f, 5), 0, count - 1)];
+    uint8_t figure[MOTIF];      /* which note of the chord; often the same one again */
+    for (int s = 0, note = (int)rnd(f, 3); s < MOTIF; s++) {
+        figure[s] = (uint8_t)note;
+        if (chance(f, 40)) note = (int)rnd(f, 3);
+    }
+    for (int s = 0; s < pat->length; s++) {
+        if (!((s / MOTIF % 2 ? answer : rhythm) >> s % MOTIF & 1)) continue;
+        const chord_t *c = chord_at(chords, pat, s);
+        pat->steps[s] = bit(c->notes[figure[s % MOTIF] % c->count]);
+    }
+}
+
+/* Hits spread as evenly as they can be, with a few notes that go round at their own length. */
+static void random_euclid(fugue_t *f, const palette_t *p, pattern_t *pat)
+{
+    int hits = clamp(f->density * 14 / 100 - 1 + (int)rnd(f, 3), 3, 13);
+    int cell[5], size = 3 + (int)rnd(f, 3), at = nearest_chord(f, p, (int)rnd(f, (uint32_t)p->count));
+    for (int i = 0; i < size; i++) {
+        cell[i] = p->degree[at];
+        at = clamp(at + (chance(f, 50) ? 1 : -1) * (1 + (int)rnd(f, 3)), 0, p->count - 1);
+        if (chance(f, 65)) at = nearest_chord(f, p, at);
+    }
+    for (int s = 0, n = 0; s < pat->length; s++)
+        if (s % 16 * hits % 16 < hits) pat->steps[s] = bit(cell[n++ % size]);
+}
+
+/* A groove: strong beats louder, the same every bar but for a little human error. */
+static void random_levels(fugue_t *f, pattern_t *pat)
+{
+    uint8_t groove[16];
+    for (int s = 0; s < 16; s++)
+        groove[s] = (uint8_t)(s % 8 == 0 ? 104 + rnd(f, 14) : s % 4 == 0 ? 88 + rnd(f, 20) : s % 2 == 0 ? 66 + rnd(f, 28) : 48 + rnd(f, 32));
+    for (int s = 0; s < STEPS_MAX; s++) pat->levels[s] = (uint8_t)(groove[s % 16] - 4 + (int)rnd(f, 9));
+}
+
+void fugue_randomize(fugue_t *f, int pattern)
+{
+    static pattern_t new;       /* too big for the stack */
+    pattern_t *pat = &f->patterns[pattern];
+    bool empty = true;
+    int readers = 0;
+    for (int i = 0; i < HEADS; i++) readers += f->heads[i].on && fugue_pattern_of(f, i) == pattern;
+    bool shared = readers > 1;
+    for (int s = 0; s < pat->length; s++) empty = empty && !pat->steps[s];
+
+    if (f->what != WHAT_VELOCITY || empty) {
+        palette_t p;
+        palette(f, &p);
+        memset(&new, 0, sizeof(new));
+        new.length = pat->length;
+        switch (f->style) {
+        case STYLE_CHORD: {     /* a tune of nothing but the home chord: fits with itself however it is shifted */
+            palette_t c = {.count = 0};
+            for (int i = 0; i < p.count; i++) {
+                if (!p.chord[i]) continue;
+                c.degree[c.count] = p.degree[i];
+                c.chord[c.count++] = true;
+            }
+            random_tune(f, &c, &new);
+            break;
+        }
+        case STYLE_ARP: random_arp(f, &p, &new, shared); break;
+        case STYLE_BASS: random_bass(f, &p, &new, shared); break;
+        case STYLE_STABS: random_stabs(f, &p, &new, shared); break;
+        case STYLE_EUCLID: random_euclid(f, &p, &new); break;
+        default: random_tune(f, &p, &new); break;
+        }
+        if (f->what == WHAT_PITCH && !empty) {          /* the old rhythm with the new notes */
+            for (int s = 0; s < pat->length; s++) {
+                if (!pat->steps[s]) continue;
+                int from = s;
+                while (!new.steps[from]) from = (from + 1) % pat->length;
+                pat->steps[s] = new.steps[from];
+            }
+        } else if (f->what == WHAT_RHYTHM && !empty) {  /* the old notes, in order, on the new rhythm */
+            int from = -1;
+            for (int s = 0; s < pat->length; s++) {
+                if (!new.steps[s]) continue;
+                do from = (from + 1) % pat->length;
+                while (!pat->steps[from]);
+                new.steps[s] = pat->steps[from];
+            }
+            memcpy(pat->steps, new.steps, sizeof(pat->steps));
+        } else {
+            memcpy(pat->steps, new.steps, sizeof(pat->steps));
+            if (!f->accents) memset(pat->levels, 0, sizeof(pat->levels));
+        }
+    }
+    if (f->accents || f->what == WHAT_VELOCITY) random_levels(f, pat);
 }
 
 void fugue_vary(fugue_t *f, int pattern)
@@ -391,6 +637,9 @@ void fugue_vary(fugue_t *f, int pattern)
         if (*step && !(*step & (*step - 1))) {      /* one note: move it, or now and then drop it */
             int d = 0;
             while (!(*step >> d & 1)) d++;
+            int above = 0, size = scales[f->scale].count;       /* octaves higher than the palette goes */
+            while (d - above > p.degree[p.count - 1]) above += size;
+            d -= above;
             int i = 0;
             while (i < p.count - 1 && p.degree[i] < d) i++;
             if (s % 4 && chance(f, 20)) {
@@ -399,8 +648,17 @@ void fugue_vary(fugue_t *f, int pattern)
                 int to = clamp(i + (chance(f, 50) ? 1 : -1) * (1 + (int)rnd(f, 2)), 0, p.count - 1);
                 if (s % 4 == 0) to = nearest_chord(f, &p, to);
                 if (to == i) continue;
-                *step = (uint16_t)(1u << p.degree[to]);
+                if (p.degree[to] + above >= DEGREES) continue;
+                *step = bit(p.degree[to] + above);
             }
+            changed[s] = true;
+            changes--;
+        } else if (*step && scales[f->scale].count < 12) {  /* a chord: all of it one up or down */
+            int top = p.degree[p.count - 1];
+            bool can_up = !(*step >> top), can_down = !(*step & 1);
+            if (!can_up && !can_down) continue;
+            bool up = can_up && (!can_down || chance(f, 50));
+            *step = up ? (uint16_t)(*step << 1) : *step >> 1;
             changed[s] = true;
             changes--;
         } else if (!*step && s && chance(f, 25)) {  /* a gap: pass through it next to the note before */
@@ -416,7 +674,11 @@ void fugue_vary(fugue_t *f, int pattern)
     }
 }
 
-void fugue_clear(fugue_t *f, int pattern) { memset(f->patterns[pattern].steps, 0, sizeof(f->patterns[pattern].steps)); }
+void fugue_clear(fugue_t *f, int pattern)
+{
+    memset(f->patterns[pattern].steps, 0, sizeof(f->patterns[pattern].steps));
+    memset(f->patterns[pattern].levels, 0, sizeof(f->patterns[pattern].levels));
+}
 
 void fugue_init(fugue_t *f, uint32_t seed, void (*send)(uint8_t, uint8_t, uint8_t))
 {
@@ -431,7 +693,7 @@ void fugue_init(fugue_t *f, uint32_t seed, void (*send)(uint8_t, uint8_t, uint8_
     f->patterns[GLOBAL].length = PAGE_STEPS;
     for (int i = 0; i < HEADS; i++) {
         f->heads[i] = (head_t){.on = i == 0, .division = start[i].div, .direction = start[i].dir,
-                               .transpose = start[i].transpose, .channel = (uint8_t)i, .gate = 60,
+                               .transpose = start[i].transpose, .channel = (uint8_t)i, .gate = 60, .swing = SWING_MIN,
                                .velocity = 100, .cc = {74, 71, 1, 91},
                                .cc_value = {CC_OFF, CC_OFF, CC_OFF, CC_OFF}, .pos = -1, .bounce = 1};
     }

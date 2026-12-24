@@ -21,15 +21,25 @@
 
 typedef struct {
     uint16_t steps[STEPS_MAX];
+    uint8_t levels[STEPS_MAX];  /* percent of the playhead's velocity, 0 for plain */
     uint8_t length;         /* 16, 32 ... 128 */
 } pattern_t;
 
 typedef enum { DIR_FORWARD, DIR_REVERSE, DIR_BOUNCE, DIR_RANDOM, DIR_DRUNK, DIR_COUNT } direction_t;
 
+#define SWING_MIN 50
+#define SWING_MAX 75
+
 #define DIV_COUNT 13
 extern const uint16_t div_ticks[DIV_COUNT];
 extern const char *const div_names[DIV_COUNT];
 extern const char *const dir_names[DIR_COUNT];
+
+/* How to randomise, and what of a pattern to change. */
+typedef enum { STYLE_TUNE, STYLE_CHORD, STYLE_ARP, STYLE_BASS, STYLE_STABS, STYLE_EUCLID, STYLE_COUNT } style_t;
+typedef enum { WHAT_ALL, WHAT_PITCH, WHAT_RHYTHM, WHAT_VELOCITY, WHAT_COUNT } what_t;
+extern const char *const style_names[STYLE_COUNT];
+extern const char *const what_names[WHAT_COUNT];
 
 #define SCALE_COUNT 13
 typedef struct { const char *name; uint8_t count; uint8_t semitones[12]; } scale_t;
@@ -55,12 +65,16 @@ typedef struct {
     uint8_t channel;        /* 0-15 */
     uint8_t gate;           /* percent of a step */
     uint8_t velocity;
+    uint8_t swing;          /* percent of two steps that the first one takes: 50 is straight, 66 triplets */
+    uint8_t jump;           /* percent of its steps that play an octave higher */
     uint8_t cc[CCS];        /* controller numbers */
     int16_t cc_value[CCS];  /* where a controller rests between locks, or CC_OFF: stays at its last lock */
     uint8_t locks[STEPS_MAX][LOCKS];
 
     int16_t pos;            /* the step it is on, -1 before the first */
     int8_t bounce;          /* +1 or -1 */
+    uint32_t number;        /* of the last step it took on the grid of division `numbered` */
+    uint8_t numbered;
     uint8_t sounding[DEGREES], sounding_count, sounding_channel;
     uint8_t strikes;        /* counts the steps that played, for the CV outputs */
     uint8_t top_note, struck_velocity;      /* the highest note of the last one */
@@ -74,6 +88,8 @@ typedef struct {
     head_t heads[HEADS];
     uint8_t root, scale, octave;
     uint8_t density;        /* percent, for randomising */
+    uint8_t style, what;
+    bool accents;           /* random velocities too */
     bool running;
     uint32_t tick;
     uint32_t rng;
@@ -102,7 +118,7 @@ int fugue_pattern_of(const fugue_t *f, int head);
 int fugue_note(const fugue_t *f, int degree);           /* MIDI note, or -1 if out of range */
 bool fugue_is_root(const fugue_t *f, int degree);
 
-void fugue_randomize(fugue_t *f, int pattern);          /* a new tune in the current key */
+void fugue_randomize(fugue_t *f, int pattern);          /* in the current key, by style and what */
 void fugue_vary(fugue_t *f, int pattern);               /* small changes to the tune that is there */
 void fugue_clear(fugue_t *f, int pattern);
 

@@ -13,7 +13,7 @@ SDK=../OXI-ONE-MK1-SDK
 OUT=$(mktemp -d)
 
 test/run.sh > "$OUT/test.log" 2>&1 & TESTS=$!
-{ cmake -S . -B "$OUT/build" -G Ninja -DSDK="$(cd $SDK && pwd)" && cmake --build "$OUT/build"; } > "$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
+{ cmake -S . -B "$OUT/build" -G Ninja -DRELEASE="$1" -DSDK="$(cd $SDK && pwd)" && cmake --build "$OUT/build"; } > "$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
 wait $TESTS || { cat "$OUT/test.log"; exit 1; }
 cat "$OUT/test.log"
 cp "$OUT/build/oxi_fugue.syx" "$OUT/oxi-fugue-$1.syx"
