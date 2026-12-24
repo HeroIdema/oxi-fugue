@@ -1,0 +1,93 @@
+# Fugue machine for the OXI ONE MK1
+
+One pattern, four playheads, each with its own speed, direction, transpose and
+MIDI channel. Replaces the official firmware until you install that again.
+
+Runs on the MK1 and plays over USB MIDI. **Nothing is saved: patterns are gone at
+power-off.**
+
+The first time, macOS asks to allow the accessory; until then there is no MIDI port.
+
+## Controls
+
+| Press | Does |
+|---|---|
+| Play / Stop | start from the top (also restarts while playing) / stop |
+| 1-4 | select a playhead; again for its next menu page (3) |
+| Mute + 1-4 | turn a playhead on or off |
+| 16 / 32 / 48 / 64 | show that page, extending the pattern if it is shorter |
+| Shift + 16 ... 64 | the same for 80 / 96 / 112 / 128 |
+| End + 16 ... 64 | set exactly that length, shorter too |
+| Pads, short tap | notes on and off, one scale degree per row, lowest at the bottom |
+| Hold pads + encoders | parameter locks for those steps, see below |
+| Shift + encoder 1 | scroll the pads up and down |
+| Random | a new tune in the current key |
+| Shift + Random | small changes to the tune |
+| Undo | undo the last random, paste or clear; again to redo |
+| Copy, Paste | copy and paste the notes on the pads |
+| Shift + Paste | clear them, and the selected playhead's locks |
+| Mod | the pads follow the selected playhead, or stay on a page |
+| Back | song menu (two pages), then back to the playhead |
+
+| Menu | Encoder 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Playhead | speed | direction | transpose (scale degrees) | MIDI channel |
+| Playhead, page 2 | on / off | global / own pattern | gate | velocity |
+| Playhead, page 3 | CC A value | CC B value | CC C value | CC D value |
+| Playhead, page 3, with Shift | its number | its number | its number | its number |
+| Song | tempo | key | scale | octave |
+| Song, page 2 | density of random tunes | clock: internal / MIDI | send clock | port: both / USB / TRS |
+
+## Parameter locks
+
+A lock is the selected playhead's own value for one step. Other playheads keep
+theirs, also when they read the same pattern. Hold one or more pads in a step's
+column, on any row, with or without a note:
+
+| While holding, turn | Encoder 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Note | velocity | gate | transpose | probability |
+| CC | CC A | CC B | CC C | CC D |
+
+- Tap Shift while holding to switch between note and CC. It stays that way for
+  the next steps, and opening menu page 3 also switches to CC.
+- Push an encoder to remove that lock; Paste removes all of the step's.
+- Locked values are inverted on the screen. Steps with locks glow amber.
+- CC locks also work on steps without a note. After the locked step the CC goes
+  back to its value on menu page 3. While that is `-`, it stays at the last lock.
+- A step skipped by its probability also skips its CCs.
+- Locks belong to the playhead and step number, not to a pattern: they stay when
+  you randomise, paste, or switch between the global and own pattern.
+
+## Pads
+
+White notes: the global pattern. Coloured notes: the playhead's own (1 red,
+2 green, 3 blue, 4 purple). Playheads are columns in their colour. The pads show
+the playheads that read the pattern on display; the screen shows all four. The
+root of the key glows faintly.
+
+## Build, test, flash
+
+Needs CMake, Ninja, STM32CubeIDE (for its compiler) and the SDK next to this folder:
+
+    git clone --recurse-submodules https://github.com/OXI-Instruments/OXI-ONE-MK1-SDK ../OXI-ONE-MK1-SDK
+    python3 -m venv .venv && .venv/bin/pip install -r ../OXI-ONE-MK1-SDK/tools/requirements.txt
+
+Then:
+
+    export ARM_TOOLCHAIN_DIR="$(ls -d /Applications/STM32CubeIDE.app/Contents/Eclipse/plugins/*gnu-tools-for-stm32*/tools | tail -1)"
+    cmake -S . -B build -G Ninja && cmake --build build
+    cc -std=c11 test/test.c src/fugue.c -o /tmp/fuguetest && /tmp/fuguetest
+    ./flash.sh
+
+`flash.sh` restarts the OXI ONE in update mode over USB MIDI and uploads the
+build. Patterns are lost, and press Stop first so no note hangs in the synth.
+If the OXI ONE doesn't answer, hold Mute while switching it on and run it again:
+that always works, whatever firmware is installed.
+
+Any program can send the update mode message, over USB MIDI only:
+
+    F0 00 21 5B 00 01 7D 04 F7
+
+It comes from the SDK's `debug_init()`, which also lets the computer read the
+OXI ONE's memory, and restarts in update mode by itself after three crashes in a row.
