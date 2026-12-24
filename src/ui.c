@@ -214,6 +214,7 @@ static void turn(int encoder, int by)
     }
     if (button_pressed(BTN_SHIFT)) {
         if (encoder == 0) scroll = clamp(scroll + by, 0, DEGREES - PADS_ROWS);
+        if (encoder == 1) h->octave = (int8_t)clamp(h->octave + by, -3, 3);
         return;
     }
     switch (menu * 4 + encoder) {
@@ -408,6 +409,13 @@ static void draw_menu(void)
     text(0, 0, s);
     box(0, 9, DISPLAY_WIDTH, 1);
 
+    if (button_pressed(BTN_SHIFT) && menu != MENU_HEAD3) {     /* what the encoders do with Shift */
+        char rows[24];
+        snprintf(rows, sizeof(rows), "%d-%d", scroll + 1, scroll + PADS_ROWS);
+        item(0, "ROWS", rows);
+        item(1, "OCT", number(n, "%+d", h->octave));
+        return;
+    }
     switch (menu) {
     case MENU_HEAD1:
         item(0, "SPEED", div_names[h->division]);

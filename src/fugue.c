@@ -148,6 +148,8 @@ static void strike(fugue_t *f, int head, int step, uint16_t degrees)
         if (!(degrees & 1u << d)) continue;
         int note = fugue_note(f, d + transpose);
         if (note < 0) continue;
+        note += 12 * h->octave;
+        if (note < 0 || note > 127) continue;
         uint8_t *held = &f->held[h->channel][note];
         if (*held) f->send((uint8_t)(0x80 | h->channel), (uint8_t)note, 0);   /* strike it again */
         f->send((uint8_t)(0x90 | h->channel), (uint8_t)note, velocity);

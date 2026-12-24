@@ -38,7 +38,7 @@ static void draw(void) { for (int i = 0; i < 5; i++) ui_draw(); }
 
 #define W 1000
 #define H 520
-#define SHOTS 8
+#define SHOTS 10
 static uint8_t img[H * SHOTS / 2][W * 2][3];
 static void rect(int s, int x, int y, int w, int h, const uint8_t *c)
 {
@@ -79,6 +79,8 @@ int main(int argc, char **argv)
     turn(0, 1); assert(f->heads[0].division == 11); turn(0, -1); turn(3, 40); assert(f->heads[0].channel == 15); turn(3, -40);
     down[BTN_SHIFT] = true; turn(0, 3); turn(0, -3); down[BTN_SHIFT] = false; assert(f->heads[0].division == 10);
 
+    down[BTN_SHIFT] = true; turn(1, 1); assert(f->heads[0].octave == 1 && !f->heads[1].octave); turn(1, 9); assert(f->heads[0].octave == 3); turn(1, -3);
+    shot(8); down[BTN_SHIFT] = false; assert(f->heads[0].octave == 0 && f->heads[0].direction == DIR_FORWARD);
     tap(BTN_MOD); app_play(); for (int i = 0; i < 24 * 6 + 1; i++) fugue_tick(f);
     shot(0);                                            /* global pattern, four heads */
     tap(BTN_SEQ3); tap(BTN_SEQ3); turn(1, 1); tap(BTN_RANDOM); assert(f->heads[2].own && memcmp(&f->patterns[2], g, sizeof *g));

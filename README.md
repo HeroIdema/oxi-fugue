@@ -8,6 +8,20 @@ power-off.**
 
 The first time, macOS asks to allow the accessory; until then there is no MIDI port.
 
+## Install
+
+For the OXI ONE **MK1** only, not the MKII. It replaces the official firmware
+until you install that again. This is unofficial firmware, without warranty; OXI
+Instruments does not support it.
+
+1. Download `oxi-fugue-....syx` from the [latest release](https://github.com/HeroIdema/oxi-fugue/releases/latest).
+2. Switch the OXI ONE off, connect it over USB, hold **Mute** and switch it on.
+3. In the OXI app, open the firmware update page, choose **Update Firmware from
+   File** and pick the `.syx` file.
+
+To go back to the official firmware, do the same with the official update. The
+fugue machine doesn't touch the projects saved on the OXI ONE.
+
 ## Controls
 
 | Press | Does |
@@ -21,6 +35,7 @@ The first time, macOS asks to allow the accessory; until then there is no MIDI p
 | Pads, short tap | notes on and off, one scale degree per row, lowest at the bottom |
 | Hold pads + encoders | parameter locks for those steps, see below |
 | Shift + encoder 1 | scroll the pads up and down |
+| Shift + encoder 2 | the selected playhead's octave, -3 to +3 |
 | Random | a new tune in the current key |
 | Shift + Random | small changes to the tune |
 | Undo | undo the last random, paste or clear; again to redo |
@@ -35,7 +50,7 @@ The first time, macOS asks to allow the accessory; until then there is no MIDI p
 | Playhead, page 2 | on / off | global / own pattern | gate | velocity |
 | Playhead, page 3 | CC A value | CC B value | CC C value | CC D value |
 | Playhead, page 3, with Shift | its number | its number | its number | its number |
-| Song | tempo | key | scale | octave |
+| Song | tempo | key | scale | octave of all playheads |
 | Song, page 2 | density of random tunes | clock: internal / MIDI | send clock | port: both / USB / TRS |
 
 ## Parameter locks
@@ -91,3 +106,6 @@ Any program can send the update mode message, over USB MIDI only:
 
 It comes from the SDK's `debug_init()`, which also lets the computer read the
 OXI ONE's memory, and restarts in update mode by itself after three crashes in a row.
+
+To make a release: `./release.sh v0.1.0 notes.md` tests, builds and drafts it on
+GitHub. Try that build on an OXI ONE before you publish the draft.

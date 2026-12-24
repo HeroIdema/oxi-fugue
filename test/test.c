@@ -56,7 +56,8 @@ int main(void)
         fugue_start(&f);
         for (int k = 0; k < 400; k++) {
             head_t *h = &f.heads[rand() % 4]; int i = (int)(h - f.heads);
-            switch (rand() % 19) {
+            switch (rand() % 20) {
+            case 19: h->octave = (int8_t)(rand() % 7 - 3); break;
             case 13: case 14: case 15: fugue_lock(&f, i, rand() % 128, rand() % LOCKS, rand() % 300 - 100); break;
             case 16: fugue_unlock(&f, i, rand() % 128, rand() % LOCKS); break;
             case 17: fugue_set_cc(&f, i, rand() % CCS, rand() % 120); break;
@@ -113,7 +114,7 @@ int main(void)
     memset(cc, -1, sizeof cc); fugue_set_cc_value(&f, 0, 0, 40); assert(cc[0][74] == 40);
     fugue_lock(&f, 0, 2, LOCK_VELOCITY, 33); fugue_lock(&f, 0, 2, LOCK_TRANSPOSE, -14); fugue_lock(&f, 0, 2, LOCK_CC, 0);
     fugue_lock(&f, 0, 2, LOCK_CC + 1, 90); fugue_lock(&f, 0, 2, LOCK_GATE, 10);
-    int base = fugue_note(&f, 0); fugue_start(&f);
+    int base = fugue_note(&f, 0), before; fugue_start(&f);
     for (int s = 0; s < 5; s++) {
         run(1); int locked = s == 2;
         assert(on[0][base] == !locked && on[0][base - 24] == locked && on[1][base]);
@@ -122,8 +123,13 @@ int main(void)
         run(4); assert(on[0][base - 24] == 0 && on[0][base] == !locked); run(19);
     }
     fugue_stop(&f);
+    /* octave: this playhead only, with a transpose lock too, and never outside MIDI's range */
+    f.heads[0].octave = 1; fugue_start(&f); run(1); assert(on[0][base + 12] && !on[0][base] && on[1][base]);
+    run(48); assert(on[0][base - 12]); fugue_stop(&f);
+    f.octave = 7; f.heads[0].octave = 3; before = ons; f.heads[1].on = false; fugue_start(&f); run(24); assert(ons == before); fugue_stop(&f);
+    f.octave = 3; f.heads[0].octave = 0; f.heads[1].on = true;
     /* chance: 0 never, 50 about half; stopping on a lock puts the controller back */
-    fugue_lock(&f, 1, 0, LOCK_CHANCE, 0); f.heads[0].on = false; int before = ons; fugue_start(&f); run(24); assert(ons == before); fugue_stop(&f);
+    fugue_lock(&f, 1, 0, LOCK_CHANCE, 0); f.heads[0].on = false; before = ons; fugue_start(&f); run(24); assert(ons == before); fugue_stop(&f);
     for (int s = 0; s < 16; s++) fugue_lock(&f, 1, s, LOCK_CHANCE, 50);
     before = ons; fugue_start(&f); run(24 * 4000); fugue_stop(&f); assert(ons - before > 1800 && ons - before < 2200);
     f.heads[0].on = true; fugue_lock(&f, 0, 0, LOCK_CC, 99); fugue_start(&f); run(1); assert(cc[0][74] == 99); fugue_stop(&f); assert(cc[0][74] == 40);

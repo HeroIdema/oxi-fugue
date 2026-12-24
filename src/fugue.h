@@ -51,6 +51,7 @@ typedef struct {
     uint8_t division;       /* div_ticks[] */
     uint8_t direction;
     int8_t transpose;       /* scale degrees */
+    int8_t octave;          /* on top of that, and of a transpose lock */
     uint8_t channel;        /* 0-15 */
     uint8_t gate;           /* percent of a step */
     uint8_t velocity;
