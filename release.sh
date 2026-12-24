@@ -1,6 +1,7 @@
 #!/bin/sh
-# Test, build from scratch and draft a GitHub release: ./release.sh v0.1.0 notes.md
-# It stays a draft, visible to you only, until: gh release edit v0.1.0 --draft=false
+# Test, build from scratch and draft a GitHub release: ./release.sh v0.2.0-alpha notes.md
+# It stays a draft, visible to you only, until: gh release edit <version> --draft=false
+# Versions with a - in them, such as -alpha, are marked as pre-releases.
 set -e
 cd "$(dirname "$0")"
 [ $# -eq 2 ] || { echo "usage: $0 <version> <notes.md>"; exit 1; }
@@ -25,6 +26,7 @@ for f in $SDK/LICENSE $SDK/external/tinyusb/LICENSE $SDK/external/cmsis_core/LIC
     cat "$f"
 done > "$OUT/third-party-licenses.txt"
 
-gh release create "$1" --draft --target "$(git rev-parse HEAD)" --title "Fugue machine $1" --notes-file "$2" \
+PRE=; case $1 in *-*) PRE=--prerelease ;; esac
+gh release create "$1" --draft $PRE --target "$(git rev-parse HEAD)" --title "Fugue machine $1" --notes-file "$2" \
     "$OUT/oxi-fugue-$1.syx" "$OUT/third-party-licenses.txt"
 shasum -a 256 "$OUT/oxi-fugue-$1.syx"

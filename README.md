@@ -1,5 +1,7 @@
 # Fugue machine for the OXI ONE MK1
 
+**Alpha: it works, but expect bugs, and controls may still change.**
+
 One pattern, four playheads, each with its own speed, direction, transpose and
 MIDI channel. Replaces the official firmware until you install that again.
 
@@ -14,7 +16,7 @@ For the OXI ONE **MK1** only, not the MKII. It replaces the official firmware
 until you install that again. This is unofficial firmware, without warranty; OXI
 Instruments does not support it.
 
-1. Download `oxi-fugue-....syx` from the [latest release](https://github.com/HeroIdema/oxi-fugue/releases/latest).
+1. Download `oxi-fugue-....syx` from the newest [release](https://github.com/HeroIdema/oxi-fugue/releases).
 2. Switch the OXI ONE off, connect it over USB, hold **Mute** and switch it on.
 3. In the OXI app, open the firmware update page, choose **Update Firmware from
    File** and pick the `.syx` file.
@@ -107,5 +109,11 @@ Any program can send the update mode message, over USB MIDI only:
 It comes from the SDK's `debug_init()`, which also lets the computer read the
 OXI ONE's memory, and restarts in update mode by itself after three crashes in a row.
 
-To make a release: `./release.sh v0.1.0 notes.md` tests, builds and drafts it on
-GitHub. Try that build on an OXI ONE before you publish the draft.
+### Releases
+
+Changes go to `main` without a version. A version is only made now and then, when
+there is enough new to be worth installing. While in alpha they are called
+`v0.1.0-alpha`, `v0.2.0-alpha` and so on, and are marked as pre-releases.
+
+`./release.sh v0.2.0-alpha notes.md` tests, builds and drafts one on GitHub. Try
+that build on an OXI ONE before you publish the draft.
