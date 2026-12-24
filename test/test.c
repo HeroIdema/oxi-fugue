@@ -5,6 +5,15 @@
 #include <string.h>
 #include "../src/fugue.h"
 #include "../src/tempo.h"
+#include "../src/cvout.h"
+#include "cv.h"
+
+/* the CV driver */
+static int cv_mv[8], gate_now, gate_rises[4], dac_ok = 1;
+bool cv_init(void) { return dac_ok; }
+bool cv_calibrated(void) { return true; }
+void cv_set_mv(int c, int32_t mv) { assert(c >= 0 && c < 8 && mv >= CV_MIN_MV && mv <= CV_MAX_MV); cv_mv[c] = mv; }
+void gates_set(uint8_t m) { assert(m < 16); for (int i = 0; i < 4; i++) gate_rises[i] += (m & ~gate_now) >> i & 1; gate_now = m; }
 
 static int on[16][128], cc[16][128], ons, offs, ccs, last_vel;
 static uint8_t log_note[4096]; static int logged;
@@ -16,7 +25,7 @@ static void send(uint8_t st, uint8_t n, uint8_t v)
     else { assert((st & 0xF0) == 0x80 && on[c][n]); on[c][n] = 0; offs++; }
 }
 static int sounding(void) { int k = 0; for (int c = 0; c < 16; c++) for (int n = 0; n < 128; n++) k += on[c][n]; return k; }
-static fugue_t f;
+static fugue_t f; static uint32_t now_us;
 static void run(int ticks) { while (ticks--) fugue_tick(&f); }
 
 static void walk(int dir, int len, const int *want, int n)
@@ -136,6 +145,34 @@ int main(void)
     fugue_lock(&f, 0, 0, LOCK_VELOCITY, 1); fugue_set_on(&f, 1, false); fugue_start(&f); run(1); assert(last_vel == 1); fugue_stop(&f);
     fugue_unlock(&f, 0, 0, LOCK_VELOCITY); assert(fugue_value(&f, 0, 0, LOCK_VELOCITY) == 100 && !fugue_locked(&f, 0, 0, LOCK_VELOCITY));
 
+    /* CV: nothing until it is on; then pitch, velocity and a fresh gate for every note, chords by their top note */
+    fugue_init(&f, 1, send); fugue_clear(&f, GLOBAL); now_us = 0xFFFFF000u; f.heads[0].gate = 100; fugue_set_on(&f, 1, true); f.heads[1].transpose = 7;
+    f.patterns[GLOBAL].steps[0] = 1; f.patterns[GLOBAL].steps[1] = 1 | 1 << 7; f.patterns[GLOBAL].steps[2] = 1;
+    fugue_lock(&f, 0, 1, LOCK_VELOCITY, 127);
+    fugue_start(&f); run(1); cvout_update(&f, now_us); assert(!gate_now && !cv_mv[0] && cvout_state() == CVOUT_OFF); fugue_stop(&f);
+    dac_ok = 0; cvout_enable(&f, true); assert(cvout_state() == CVOUT_ERROR); cvout_update(&f, now_us); dac_ok = 1;
+    cvout_enable(&f, true); assert(cvout_state() == CVOUT_ON);
+    fugue_start(&f);
+    for (int k = 0; k < 24 * 4; k++) {
+        fugue_tick(&f);
+        for (int u = 0; u < 20; u++) {      /* 5 ms per tick */
+            cvout_update(&f, now_us);
+            int s = k / 24, settled = k % 24 || u >= 4;
+            assert((gate_now & 1) == (s < 3 && settled));
+            if (s < 3) assert(cv_mv[0] == (s == 1 ? 2000 : 1000) && cv_mv[4] == (s == 1 ? 5000 : 3937));
+            now_us += 250;
+        }
+        if (k == 0) assert(cv_mv[1] == 2000 && gate_now == 3);
+    }
+    assert(gate_rises[0] == 3);
+    fugue_set_on(&f, 0, false); fugue_stop(&f); cvout_update(&f, now_us); assert(!gate_now);
+    f.heads[0].on = true; f.heads[0].octave = 3; f.octave = 7; f.root = 0; fugue_lock(&f, 0, 0, LOCK_TRANSPOSE, -14); fugue_start(&f); run(1); cvout_update(&f, now_us);
+    assert(f.heads[0].top_note == 108 && cv_mv[0] == 5000); fugue_stop(&f);      /* too high: folded down */
+    f.octave = 0; f.heads[0].octave = 0; fugue_unlock(&f, 0, 0, LOCK_TRANSPOSE); f.root = 1; fugue_start(&f); run(1); cvout_update(&f, now_us);
+    assert(f.heads[0].top_note == 13 && cv_mv[0] == -1917);
+    cvout_enable(&f, false); assert(!gate_now && !cv_mv[0] && !cv_mv[4] && cvout_state() == CVOUT_OFF);
+    cvout_enable(&f, true); cvout_update(&f, now_us); assert(cv_mv[0] == -1917); fugue_stop(&f); cvout_enable(&f, false);
+
     /* own pattern starts as a copy, then is independent */
     fugue_init(&f, 1, send); fugue_set_own(&f, 2, true); assert(!memcmp(&f.patterns[2], &f.patterns[GLOBAL], sizeof(pattern_t)));
     uint16_t g = f.patterns[GLOBAL].steps[3]; f.patterns[2].steps[3] ^= 1; assert(f.patterns[GLOBAL].steps[3] == g);
@@ -148,6 +185,21 @@ int main(void)
     t = (tempo_t){.bpm = 120, .external = true}; tempo_restart(&t, now); n = 0;
     for (int i = 0; i < 2400; i++) { n += tempo_pulse(&t, now); for (int k = 0; k < 20; k++) { now += 1041; n += tempo_ticks(&t, now); } }
     assert(n >= 2400 * 4 - 3 && n <= 2400 * 4);
+
+    /* the tempo of an incoming clock, with up to 1 ms of jitter, across the timer's wrap: right, and steady */
+    for (int bpm = 30; bpm <= 300; bpm += 3) {
+        t = (tempo_t){.bpm = 90, .external = true}; uint32_t t0 = 0xFFFE0000u; int changes = 0, was = 0;
+        assert(!tempo_heard(&t, t0));
+        for (int i = 0; i < 1000; i++) {
+            now = t0 + (uint32_t)(i * 2500000ll / bpm) + (uint32_t)(rand() % 1000);
+            tempo_listen(&t, now); int h = tempo_heard(&t, now);
+            if (i > 100) { assert(abs(h - bpm) <= 1); changes += h != was; } was = h;
+        }
+        assert(changes <= 2 && tempo_heard(&t, now + 400000) && !tempo_heard(&t, now + 500000));
+        for (int i = 0; i < 100; i++) { now += 2500000 / 77; tempo_listen(&t, now); }     /* a new tempo */
+        assert(abs(tempo_heard(&t, now) - 77) <= 1);
+        now += 5000000; tempo_listen(&t, now); assert(!tempo_heard(&t, now));              /* back after a pause: not the old one */
+    }
 
     if (getenv("SHOW")) for (uint32_t s = 1; s <= 3; s++) { fugue_init(&f, s * 991, send); f.patterns[GLOBAL].length = 32; fugue_randomize(&f, GLOBAL);
         for (int i = 0; i < 32; i++) { uint16_t v = f.patterns[GLOBAL].steps[i]; int q = v ? fugue_note(&f, __builtin_ctz(v)) : 0; if (v) printf("%-3s", root_names[q % 12]); else printf(".  "); if (i % 8 == 7) printf("| "); } puts(""); }

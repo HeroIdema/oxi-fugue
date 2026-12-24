@@ -7,6 +7,14 @@
 #include "display.h"
 #include "leds.h"
 #include "../src/ui.h"
+#include "../src/cvout.h"
+#include "cv.h"
+#include "../src/saves.h"
+#include "flash.h"
+bool cv_init(void) { return true; }
+bool cv_calibrated(void) { return true; }
+void cv_set_mv(int c, int32_t mv) { (void)c; (void)mv; }
+void gates_set(uint8_t m) { (void)m; }
 
 app_t app;
 static uint8_t oled[8][128], pads[8][16][3];
@@ -14,6 +22,7 @@ static bool held[16][8], down[BTN_COUNT], leds[LED_BUTTON_COUNT];
 static control_event_t queue[8]; static int queued; static int enc[4];
 static uint32_t ms;
 void display_write(int p, int c, const uint8_t *d, size_t n) { memcpy(&oled[p][c], d, n); }
+void leds_clear(void) { memset(pads, 0, sizeof pads); }
 void leds_set(int x, int y, uint8_t r, uint8_t g, uint8_t b) { pads[y][x][0] = r; pads[y][x][1] = g; pads[y][x][2] = b; }
 bool leds_show(void) { return true; }
 bool leds_busy(void) { return false; }
@@ -27,6 +36,7 @@ uint32_t system_millis(void) { return ms; }
 void app_play(void) { fugue_start(&app.f); }
 void app_stop(void) { fugue_stop(&app.f); }
 void app_silence(void) {}
+void app_cover(bool on) { (void)on; }
 static void send(uint8_t a, uint8_t b, uint8_t c) { (void)a; (void)b; (void)c; }
 
 static void tap(button_t b) { queue[queued++] = (control_event_t){.pressed = true, .button = b}; ui_input(); }
@@ -38,7 +48,7 @@ static void draw(void) { for (int i = 0; i < 5; i++) ui_draw(); }
 
 #define W 1000
 #define H 520
-#define SHOTS 10
+#define SHOTS 12
 static uint8_t img[H * SHOTS / 2][W * 2][3];
 static void rect(int s, int x, int y, int w, int h, const uint8_t *c)
 {
@@ -76,6 +86,8 @@ int main(int argc, char **argv)
     pattern_t before = *g; tap(BTN_RANDOM); assert(memcmp(&before, g, sizeof before)); tap(BTN_UNDO); assert(!memcmp(&before, g, sizeof before));
     with(BTN_SHIFT, BTN_PASTE); assert(!g->steps[0]); tap(BTN_UNDO); assert(g->steps[0]);
     /* menus */
+    tap(BTN_LFO); assert(cvout_state() == CVOUT_OFF); with(BTN_SHIFT, BTN_LFO); draw(); assert(cvout_state() == CVOUT_ON && leds[LED_CVOUT]);
+    with(BTN_SHIFT, BTN_LFO); draw(); assert(cvout_state() == CVOUT_OFF && !leds[LED_CVOUT]);
     turn(0, 1); assert(f->heads[0].division == 11); turn(0, -1); turn(3, 40); assert(f->heads[0].channel == 15); turn(3, -40);
     down[BTN_SHIFT] = true; turn(0, 3); turn(0, -3); down[BTN_SHIFT] = false; assert(f->heads[0].division == 10);
 
@@ -111,6 +123,26 @@ int main(int argc, char **argv)
     tap(BTN_SEQ1); tap(BTN_SEQ1); turn(0, 65); down[BTN_SHIFT] = true; turn(1, 5); down[BTN_SHIFT] = false;
     touch(2, 0, true); turn(0, 1); touch(2, 0, false); assert(l[2][LOCK_CC]);
     assert(f->heads[0].cc_value[0] == 64 && f->heads[0].cc[1] == 76 && f->heads[0].cc_value[1] == CC_OFF); shot(7);
+    app.tempo.external = true; tap(BTN_BACK); for (int i = 0; i < 60; i++) { ms += 20; tempo_listen(&app.tempo, system_micros()); }
+    turn(0, 5); assert(app.tempo.bpm == 110 && tempo_heard(&app.tempo, system_micros()) == 125); shot(9); app.tempo.external = false;
+
+    /* save and load: hold and tap; anything already there takes two taps */
+    ms += 5000; memset(flash, 0xFF, sizeof flash); memset(flash + FLASH_SIZE - 16 * 8192 + 5 * 8192, 0x5A, 8192); saves_init();
+#define SAVE() do { save_status_t s_; while ((s_ = saves_run()) == SAVE_BUSY) {} if (s_ != SAVE_IDLE) ui_saved(s_); } while (0)
+    pattern_t kept_tune = *g; bool ran = f->running;
+    pad(2, 0); pad(2, 0); assert(!erases);              /* without Save it is just a pad */
+    down[BTN_SAVE] = true; tap(BTN_SAVE); pad(2, 3); assert(saves_run() == SAVE_IDLE);     /* only the top row */
+    pad(2, 0); SAVE(); assert(saves_slot(2) == SLOT_USED && saves_current() == 2); draw(); assert(leds[LED_SAVE]);
+    pad(3, 0); SAVE(); assert(saves_slot(3) == SLOT_USED);
+    int n = erases; pad(2, 0); SAVE(); assert(erases == n); pad(4, 0); SAVE(); assert(saves_slot(4) == SLOT_USED);     /* another pad forgets the question */
+    n = erases; pad(5, 0); SAVE(); assert(erases == n && saves_slot(5) == SLOT_FOREIGN); shot(10);
+    ui_input(); down[BTN_SAVE] = false; ui_input(); down[BTN_SAVE] = true; tap(BTN_SAVE); pad(5, 0); SAVE(); assert(erases == n);      /* and so does letting go */
+    down[BTN_SAVE] = false; ui_input(); assert(!memcmp(&kept_tune, g, sizeof *g) && f->running == ran);
+    tap(BTN_RANDOM); int bpm = app.tempo.bpm; app.tempo.bpm = 77; pattern_t unsaved = *g;
+    down[BTN_LOAD] = true; tap(BTN_LOAD); pad(7, 0); pad(5, 0); assert(app.tempo.bpm == 77); pad(2, 0); shot(11); down[BTN_LOAD] = false; ui_input();
+    assert(!memcmp(&kept_tune, g, sizeof *g) && app.tempo.bpm == bpm && f->running == ran);
+    tap(BTN_UNDO); assert(!memcmp(&unsaved, g, sizeof *g) && app.tempo.bpm == 77); tap(BTN_UNDO); assert(!memcmp(&kept_tune, g, sizeof *g));
+    tap(BTN_RANDOM); tap(BTN_UNDO); assert(!memcmp(&kept_tune, g, sizeof *g));      /* the last thing done is what is undone */
     if (argc > 1) { FILE *o = fopen(argv[1], "wb"); fprintf(o, "P6 %d %d 255\n", W * 2, H * SHOTS / 2); fwrite(img, 1, sizeof img, o); fclose(o); }
     puts("buttons and menus passed");
 }

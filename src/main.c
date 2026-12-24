@@ -1,55 +1,21 @@
 /* Fugue machine for the OXI ONE MK1: MIDI out, clock and the main loop. See README.md. */
+#include "board.h"
 #include "controls.h"
+#include "cvout.h"
 #include "debug.h"
 #include "display.h"
 #include "leds.h"
 #include "midi.h"
+#include "midiout.h"
+#include "saves.h"
 #include "system.h"
 #include "ui.h"
 
 app_t app;
 
-/* ---- MIDI out ---- */
-
-/*
- * Messages wait here until the port has room, in order. When it fills up, new
- * notes and controllers are left out but note-offs still fit, so no note hangs.
- */
-#define QUEUE 512
-#define QUEUE_KEEP 160      /* room only note-offs and clock may use */
-typedef struct {
-    uint8_t data[QUEUE][3];
-    uint32_t head, tail;
-} queue_t;
-static queue_t queues[2];
-static const midi_port_t port_of[2] = {MIDI_TRS_OUT, MIDI_USB};
-
-static void send(uint8_t status, uint8_t note, uint8_t velocity)
+static void send(uint8_t status, uint8_t data1, uint8_t data2)
 {
-    for (int i = 0; i < 2; i++) {
-        if (app.ports == (i ? PORTS_TRS : PORTS_USB)) continue;
-        if (i && !midi_usb_connected()) continue;
-        queue_t *q = &queues[i];
-        uint32_t room = QUEUE - (q->head - q->tail);
-        if (room <= ((status & 0xF0) == 0x90 || ((status & 0xF0) == 0xB0 && note < 120) ? QUEUE_KEEP : 0u)) continue;
-        uint8_t *m = q->data[q->head++ % QUEUE];
-        m[0] = status;
-        m[1] = note;
-        m[2] = velocity;
-    }
-}
-
-static void flush(void)
-{
-    for (int i = 0; i < 2; i++) {
-        queue_t *q = &queues[i];
-        if (i && !midi_usb_connected()) q->tail = q->head;
-        while (q->tail != q->head) {
-            const uint8_t *m = q->data[q->tail % QUEUE];
-            if (!midi_write(port_of[i], m, m[0] >= 0xF8 ? 1 : 3)) break;
-            q->tail++;
-        }
-    }
+    midiout_send(app.ports != PORTS_USB, app.ports != PORTS_TRS, status, data1, data2);
 }
 
 /* ---- Transport ---- */
@@ -106,10 +72,88 @@ static void midi_in(void)
         case 0xFB: app.f.running = true; break;
         case 0xFC: app_stop(); break;
         case 0xF8:
+            tempo_listen(&app.tempo, system_micros());
             if (app.f.running) ticks(tempo_pulse(&app.tempo, system_micros()));
             break;
         default: break;
         }
+    }
+}
+
+/* ---- Playing on while the main loop is busy ---- */
+
+static uint32_t played_at, longest_pause;
+static uint8_t covered;     /* after a load: loops until its longest pause is known */
+
+/* Everything that has to be on time. */
+static void play(void)
+{
+    uint32_t now = system_micros();
+    if (now - played_at > longest_pause) longest_pause = now - played_at;
+    played_at = now;
+    midi_in();
+    if (app.f.running) ticks(tempo_ticks(&app.tempo, system_micros()));
+    cvout_update(&app.f, system_micros());
+    midiout_flush(system_micros());
+}
+
+/*
+ * The external flash holds up the main loop for up to tens of milliseconds.
+ * Meanwhile TIM4, which the SDK doesn't use, calls play() every 0.25 ms. Its
+ * priority is below all of the SDK's interrupts, so MIDI and CV work as ever.
+ * Between cover on and off, the main loop must leave alone what play() uses.
+ */
+#define COVER_US        250
+#define COVER_PRIORITY  10
+
+void TIM4_IRQHandler(void)
+{
+    TIM4->SR = 0;
+    play();
+}
+
+void app_cover(bool on)
+{
+    if (on) {
+        TIM4->CNT = 0;
+        TIM4->SR = 0;
+        NVIC_ClearPendingIRQ(TIM4_IRQn);
+        NVIC_EnableIRQ(TIM4_IRQn);
+        TIM4->CR1 = TIM_CR1_CEN;
+    } else {
+        TIM4->CR1 = 0;
+        NVIC_DisableIRQ(TIM4_IRQn);
+        __DSB();
+        __ISB();
+        covered = 2;
+    }
+}
+
+static void cover_init(void)
+{
+    __HAL_RCC_TIM4_CLK_ENABLE();
+    TIM4->PSC = HAL_RCC_GetPCLK1Freq() * 2 / 1000000 - 1;   /* microseconds, like TIM5 in the SDK */
+    TIM4->ARR = COVER_US - 1;
+    TIM4->EGR = TIM_EGR_UG;
+    TIM4->SR = 0;
+    TIM4->DIER = TIM_DIER_UIE;
+    NVIC_SetPriority(TIM4_IRQn, COVER_PRIORITY);
+}
+
+static void run_save(void)
+{
+    static uint32_t since;
+    save_status_t status = saves_run();
+    if (status == SAVE_IDLE) {
+        since = system_millis();
+        if (covered && --covered) return;
+        if (longest_pause > 1000) debug_printf("longest pause %lu us", (unsigned long)longest_pause);
+        longest_pause = 0;
+    } else if (status != SAVE_BUSY) {
+        ui_saved(status);
+        covered = 0;
+        debug_printf("save %d: %lu ms, longest pause %lu us", (int)status, (unsigned long)(system_millis() - since),
+                     (unsigned long)longest_pause);
     }
 }
 
@@ -120,19 +164,20 @@ int main(void)
     leds_init();
     controls_init();
     midi_init();
+    cover_init();
     debug_init();   /* answers the SysEx that restarts into update mode, see flash.sh */
 
     app.tempo.bpm = 110;
     app.clock_out = true;
     fugue_init(&app.f, system_micros() * 2654435761u, send);
     ui_init();
+    if (saves_init() && saves_newest() >= 0) saves_load(saves_newest());     /* where you left off, if you saved it */
 
     uint32_t drawn = 0;
     for (;;) {
-        midi_in();
-        if (app.f.running) ticks(tempo_ticks(&app.tempo, system_micros()));
-        flush();
+        play();
         ui_input();
+        run_save();
         if (system_millis() - drawn >= 6) {     /* a full redraw every 30 ms, in 5 parts */
             drawn = system_millis();
             ui_draw();

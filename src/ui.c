@@ -4,9 +4,11 @@
 #include <string.h>
 
 #include "controls.h"
+#include "cvout.h"
 #include "display.h"
 #include "font.h"
 #include "leds.h"
+#include "saves.h"
 #include "system.h"
 
 typedef enum { MENU_HEAD1, MENU_HEAD2, MENU_HEAD3, MENU_SONG1, MENU_SONG2 } menu_t;
@@ -32,6 +34,16 @@ static uint32_t pad_time[PADS_COLUMNS][PADS_ROWS];
 static bool edited;         /* locks were changed since the first pad went down: no taps */
 static bool lock_ccs;       /* the encoders lock controllers, not note settings: a tap on Shift, so two hands are enough */
 static int last_column;     /* pressed last: the step on the screen */
+
+/*
+ * Holding Save or Load turns the top row of pads into the 16 slots. Replacing
+ * something other than the current slot takes a second tap.
+ */
+static button_t slot_button;            /* BTN_SAVE or BTN_LOAD while slots are shown */
+static bool slots_shown;
+static int asked = -1;                  /* the slot that needs the second tap */
+static char message[2][22];
+static uint32_t message_until;
 
 static const uint8_t head_color[HEADS][3] = {{76, 6, 0}, {0, 64, 6}, {0, 14, 76}, {66, 0, 50}};
 
@@ -84,8 +96,39 @@ static void edit_locks(int lock, int by)
     edited = true;
 }
 
+static void say(const char *first, int slot, const char *second)
+{
+    snprintf(message[0], sizeof(message[0]), first, slot + 1);
+    snprintf(message[1], sizeof(message[1]), "%s", second);
+    message_until = system_millis() + 2000;
+}
+
+static void slot_pad(int slot)
+{
+    slot_t what = saves_slot(slot);
+    if (slot_button == BTN_LOAD) {
+        if (saves_load(slot)) {
+            undo_pattern = -1;
+            say("LOADED %d", slot, "UNDO BRINGS BACK");
+        } else say(what == SLOT_USED ? "CAN'T LOAD %d" : what == SLOT_EMPTY ? "SLOT %d IS EMPTY" : "SLOT %d IS NOT FUGUE", slot, "");
+        return;
+    }
+    if (asked != slot && (what == SLOT_FOREIGN || (what == SLOT_USED && slot != saves_current()))) {
+        asked = slot;
+        say(what == SLOT_USED ? "SLOT %d IS USED" : "SLOT %d OFFICIAL DATA", slot, "TAP AGAIN TO REPLACE");
+        return;
+    }
+    asked = -1;
+    if (saves_start(slot)) say("SAVING %d", slot, "");
+    else say("CAN'T SAVE NOW", slot, "");
+}
+
 static void pad(const control_event_t *e)
 {
+    if (slots_shown) {
+        if (e->pressed && e->y == 0) slot_pad(e->x);
+        return;
+    }
     int step = view_page * PAGE_STEPS + e->x;
     if (e->pressed) {
         if (step >= shown_pattern()->length) return;
@@ -126,6 +169,7 @@ static void head_button(int head)
 static void press(button_t b)
 {
     bool shift = button_pressed(BTN_SHIFT);
+    if (slots_shown) return;
     if (held_step() >= 0) {     /* what is held must stay what it is: only these work */
         switch (b) {
         case BTN_ENC1: edit_locks(lock_of(0), 0); return;
@@ -160,6 +204,9 @@ static void press(button_t b)
     case BTN_BACK:
         menu = menu == MENU_SONG1 ? MENU_SONG2 : menu == MENU_SONG2 ? MENU_HEAD1 : MENU_SONG1;
         break;
+    case BTN_LFO:       /* "cv gate" is its Shift function on the panel */
+        if (shift) cvout_enable(&app.f, cvout_state() == CVOUT_OFF || cvout_state() == CVOUT_ERROR);
+        break;
     case BTN_MOD: follow = !follow; break;
     case BTN_RANDOM:
         remember();
@@ -170,6 +217,13 @@ static void press(button_t b)
             fugue_randomize(&app.f, shown());
             scroll = 0;     /* where the new tune is */
         }
+        break;
+    case BTN_SAVE:
+    case BTN_LOAD:
+        slot_button = b;
+        slots_shown = true;
+        asked = -1;
+        message_until = system_millis();
         break;
     case BTN_COPY: clipboard = *shown_pattern(); break;
     case BTN_PASTE:
@@ -183,7 +237,9 @@ static void press(button_t b)
         } else *shown_pattern() = clipboard;
         break;
     case BTN_UNDO:
-        if (undo_pattern >= 0) {    /* again to redo */
+        if (undo_pattern < 0) {
+            if (saves_undo_load()) say("LOAD UNDONE", 0, "");
+        } else {                    /* again to redo */
             pattern_t now = app.f.patterns[undo_pattern];
             app.f.patterns[undo_pattern] = undo;
             undo = now;
@@ -203,6 +259,7 @@ static void turn(int encoder, int by)
 {
     fugue_t *f = &app.f;
     head_t *h = &f->heads[selected];
+    if (slots_shown) return;
     if (held_step() >= 0) {
         edit_locks(lock_of(encoder), by);
         return;
@@ -215,6 +272,7 @@ static void turn(int encoder, int by)
     if (button_pressed(BTN_SHIFT)) {
         if (encoder == 0) scroll = clamp(scroll + by, 0, DEGREES - PADS_ROWS);
         if (encoder == 1) h->octave = (int8_t)clamp(h->octave + by, -3, 3);
+        if (encoder == 2) cvout_enable(&app.f, by > 0);
         return;
     }
     switch (menu * 4 + encoder) {
@@ -226,7 +284,9 @@ static void turn(int encoder, int by)
     case 5: fugue_set_own(f, selected, by > 0); break;
     case 6: h->gate = (uint8_t)clamp(h->gate + by * 5, 5, 100); break;
     case 7: h->velocity = (uint8_t)clamp(h->velocity + by, 1, 127); break;
-    case MENU_SONG1 * 4: app.tempo.bpm = (uint16_t)clamp(app.tempo.bpm + by, 20, 300); break;
+    case MENU_SONG1 * 4:
+        if (!app.tempo.external) app.tempo.bpm = (uint16_t)clamp(app.tempo.bpm + by, 20, 300);
+        break;
     case MENU_SONG1 * 4 + 1: f->root = (uint8_t)clamp(f->root + by, 0, 11); break;
     case MENU_SONG1 * 4 + 2: f->scale = (uint8_t)clamp(f->scale + by, 0, SCALE_COUNT - 1); break;
     case MENU_SONG1 * 4 + 3: f->octave = (uint8_t)clamp(f->octave + by, 0, 7); break;
@@ -253,6 +313,7 @@ void ui_input(void)
         if (e.is_pad) pad(&e);
         else if (e.pressed) press(e.button);
     }
+    if (slots_shown && !button_pressed(slot_button)) slots_shown = false;
     /* A release that got lost must not hold a step forever. */
     for (int x = 0; x < PADS_COLUMNS; x++)
         for (int y = 0; y < PADS_ROWS; y++)
@@ -270,8 +331,26 @@ void ui_input(void)
 
 /* ---- Pads and button LEDs ---- */
 
+static void draw_slots(void)
+{
+    leds_clear();
+    bool blink = system_millis() / 150 % 2;
+    for (int i = 0; i < SLOTS; i++) {
+        slot_t what = saves_slot(i);
+        if (i == asked && blink) continue;
+        if (what == SLOT_FOREIGN) leds_set(i, 0, 40, 0, 0);
+        else if (what == SLOT_EMPTY) leds_set(i, 0, 5, 5, 5);
+        else leds_set(i, 0, i == saves_current() ? 60 : 0, i == saves_current() ? 60 : 30, i == saves_current() ? 60 : 0);
+    }
+    leds_show();
+}
+
 static void draw_pads(void)
 {
+    if (slots_shown) {
+        draw_slots();
+        return;
+    }
     const fugue_t *f = &app.f;
     const pattern_t *p = shown_pattern();
     for (int x = 0; x < PADS_COLUMNS; x++) {
@@ -295,7 +374,7 @@ static void draw_pads(void)
                 else if (held) rgb[c] = 9;
                 else if (here) rgb[c] = light[c] / here / 7;
                 else if (locked) rgb[c] = c == 0 ? 7 : c == 1 ? 3 : 0;          /* amber: the selected playhead has locks here */
-                else rgb[c] = fugue_is_root(f, degree) ? 2 : 0;                 /* the key's root, to find your way */
+                else rgb[c] = fugue_is_root(f, degree) ? 1 : 0;                 /* the key's root, to find your way */
             }
             leds_set(x, y, (uint8_t)clamp(rgb[0], 0, LEDS_MAX_LEVEL), (uint8_t)clamp(rgb[1], 0, LEDS_MAX_LEVEL),
                      (uint8_t)clamp(rgb[2], 0, LEDS_MAX_LEVEL));
@@ -325,10 +404,13 @@ static void draw_buttons(void)
     leds_button(LED_SHIFT, shift);
     leds_button(LED_MUTE, button_pressed(BTN_MUTE));
     leds_button(LED_FOLLOW, follow);
+    leds_button(LED_CVOUT, cvout_state() == CVOUT_ON || cvout_state() == CVOUT_UNCALIBRATED);
     leds_button(LED_BACK, menu <= MENU_HEAD3);
     leds_button(LED_CONFIG, menu > MENU_HEAD3);
     leds_button(LED_RANDOM, true);
     leds_button(LED_UNDO, undo_pattern >= 0);
+    leds_button(LED_SAVE, slots_shown && slot_button == BTN_SAVE);
+    leds_button(LED_LOAD, slots_shown && slot_button == BTN_LOAD);
     leds_button(LED_COPY, true);
     leds_button(LED_PASTE, !shift && clipboard.length);
     leds_button(LED_CLEAR, shift);
@@ -413,7 +495,9 @@ static void draw_menu(void)
         char rows[24];
         snprintf(rows, sizeof(rows), "%d-%d", scroll + 1, scroll + PADS_ROWS);
         item(0, "ROWS", rows);
+        static const char *const cv[] = {"OFF", "ON", "UNCAL", "ERROR"};
         item(1, "OCT", number(n, "%+d", h->octave));
+        item(2, "CV", cv[cvout_state()]);
         return;
     }
     switch (menu) {
@@ -435,12 +519,15 @@ static void draw_menu(void)
             item(i, number(label, "CC%d", h->cc[i]), h->cc_value[i] == CC_OFF ? "-" : number(n, "%d", h->cc_value[i]));
         }
         break;
-    case MENU_SONG1:
-        item(0, "TEMPO", app.tempo.external ? "EXT" : number(n, "%d", app.tempo.bpm));
+    case MENU_SONG1: {
+        /* Following: the tempo that comes in, or -- without a clock. */
+        int bpm = app.tempo.external ? tempo_heard(&app.tempo, system_micros()) : app.tempo.bpm;
+        item(0, app.tempo.external ? "SYNC" : "TEMPO", bpm ? number(n, "%d", bpm) : "--");
         item(1, "KEY", root_names[f->root]);
         item(2, "SCALE", scales[f->scale].name);
         item(3, "OCT", number(n, "%d", f->octave));
         break;
+    }
     default:
         item(0, "DENS", number(n, "%d%%", f->density));
         item(1, "CLOCK", app.tempo.external ? "MIDI" : "INT");
@@ -448,6 +535,19 @@ static void draw_menu(void)
         item(3, "PORT", app.ports == PORTS_USB ? "USB" : app.ports == PORTS_TRS ? "TRS" : "BOTH");
         break;
     }
+}
+
+static bool draw_message(void)
+{
+    bool fresh = (int32_t)(message_until - system_millis()) > 0;
+    if (!slots_shown && !fresh) return false;
+    if (slots_shown) text(0, 0, slot_button == BTN_SAVE ? "SAVE: TAP TOP ROW" : "LOAD: TAP TOP ROW");
+    box(0, 9, DISPLAY_WIDTH, 1);
+    if (fresh || asked >= 0) {
+        text(0, 13, message[0]);
+        text(0, 22, message[1]);
+    }
+    return true;
 }
 
 static void draw_lanes(void)
@@ -478,13 +578,21 @@ void ui_draw(void)
         if (!leds_busy()) draw_pads();
         draw_buttons();
         memset(frame, 0, sizeof(frame));
-        if (held_step() >= 0) draw_locks(held_step());
+        if (draw_message()) {}
+        else if (held_step() >= 0) draw_locks(held_step());
         else draw_menu();
         draw_lanes();
     } else {
         for (int page = (turn_ - 1) * 2; page < turn_ * 2; page++) display_write(page, 0, frame[page], DISPLAY_WIDTH);
     }
     turn_ = (turn_ + 1) % (DISPLAY_PAGES / 2 + 1);
+}
+
+void ui_saved(int status)
+{
+    if (status == SAVE_DONE) say("SAVED %d", saves_current(), "");
+    if (status == SAVE_TOO_OFTEN) say("NOT SAVED: TOO MANY", 0, "WAIT 30 SECONDS");
+    if (status == SAVE_FAILED) say("SAVING FAILED", 0, "TRY ANOTHER SLOT");
 }
 
 void ui_init(void)

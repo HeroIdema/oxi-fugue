@@ -9,8 +9,8 @@ New here? [Install it](#install), then follow [Your first fugue](#your-first-fug
 
 ![The screen and pads in different modes](docs/preview.png)
 
-Runs on the MK1 and plays over USB MIDI. **Nothing is saved: patterns are gone at
-power-off.**
+Runs on the MK1 and plays over USB MIDI. **Save before you switch off:** nothing is
+saved by itself.
 
 The first time, macOS asks to allow the accessory; until then there is no MIDI port.
 
@@ -26,7 +26,9 @@ Instruments does not support it.
    File** and pick the `.syx` file.
 
 To go back to the official firmware, do the same with the official update. The
-fugue machine doesn't touch the projects saved on the OXI ONE.
+fugue machine only touches the memory with your official projects when you save, and
+then only its last 128 KB. **Back up your projects with the OXI app first**: a slot
+that holds one of them shows red, and replacing it destroys that project.
 
 ## Your first fugue
 
@@ -69,7 +71,8 @@ on CC 74.
 `OWN`. It gets its own copy of the tune, in its own colour. Press **Random** and
 only that playhead changes.
 
-Press **Stop** when you are done. Patterns are not saved, so record what you like.
+**9. Keep it.** Hold **Save** and tap a pad in the top row. It is back when you
+switch the OXI ONE on again.
 
 **No sound?** Check that the synth's channel matches `CHAN` on the screen, and
 that macOS isn't asking to allow the accessory.
@@ -90,9 +93,12 @@ that macOS isn't asking to allow the accessory.
 | Shift + encoder 2 | the selected playhead's octave, -3 to +3 |
 | Random | a new tune in the current key |
 | Shift + Random | small changes to the tune |
-| Undo | undo the last random, paste or clear; again to redo |
+| Undo | undo the last random, paste, clear or load; again to redo |
+| Hold Save + top row of pads | save to one of 16 slots, see below |
+| Hold Load + top row of pads | load a slot, also while playing |
 | Copy, Paste | copy and paste the notes on the pads |
 | Shift + Paste | clear them, and the selected playhead's locks |
+| Shift + LFO | CV and gate outputs (experimental) on or off, also Shift + encoder 3 |
 | Mod | the pads follow the selected playhead, or stay on a page |
 | Back | song menu (two pages), then back to the playhead |
 
@@ -102,8 +108,26 @@ that macOS isn't asking to allow the accessory.
 | Playhead, page 2 | on / off | global / own pattern | gate | velocity |
 | Playhead, page 3 | CC A value | CC B value | CC C value | CC D value |
 | Playhead, page 3, with Shift | its number | its number | its number | its number |
-| Song | tempo | key | scale | octave of all playheads |
+| Song | tempo (`SYNC`: the incoming one) | key | scale | octave of all playheads |
 | Song, page 2 | density of random tunes | clock: internal / MIDI | send clock | port: both / USB / TRS |
+
+## Saving and loading
+
+A slot holds everything: patterns, locks, playheads, tempo, key and the other
+settings. Only CV and gate always start off. Hold Save or Load to see the slots:
+
+| Pad | Slot |
+|---|---|
+| dim white | empty |
+| green | saved |
+| bright white | the one you saved or loaded last |
+| red | something else, probably an official project |
+
+- Saving over the bright one takes one tap; over green or red ones, a second tap.
+- Switching on loads the slot you saved most recently.
+- Notes, MIDI clock and CV keep running while it saves or loads.
+- MIDI clock always goes out first, ahead of notes and CCs that still wait.
+- Loading replaces what you had. Undo brings it back.
 
 ## Parameter locks
 
@@ -126,6 +150,35 @@ column, on any row, with or without a note:
 - Locks belong to the playhead and step number, not to a pattern: they stay when
   you randomise, paste, or switch between the global and own pattern.
 
+## CV and gate (experimental)
+
+**Not tried with real gear yet: voltages and tuning have not been measured.** Turn
+the volume down first, and check that your gear can take -3 to +5 V. If you try
+it, please [report](https://github.com/HeroIdema/oxi-fugue/issues) how it went.
+
+Off until you press Shift + LFO; the `cv gate` light shows that it is on.
+
+| Playhead | Pitch | Gate | Velocity |
+|---|---|---|---|
+| 1 | CV 1 | gate 1 | CV 5 |
+| 2 | CV 2 | gate 2 | CV 6 |
+| 3 | CV 3 | gate 3 | CV 7 |
+| 4 | CV 4 | gate 4 | CV 8 |
+
+- Pitch is 1 V per octave, 0 V at MIDI note 36, from -3 V to +5 V. Notes outside
+  that move by octaves.
+- Gates are 5 V. Velocity is 0 to 5 V and stays until the next note.
+- A step with several notes plays its highest one. MIDI still gets all of them.
+- Hold Shift to see `CV`: `UNCAL` means that the OXI ONE's factory calibration
+  wasn't found, so tuning is off; `ERROR` that the outputs don't answer.
+
+## Following another device
+
+Set `CLOCK` on the second song page to `MIDI`. The OXI ONE then starts, stops and
+keeps time with MIDI clock from USB or TRS, and its own Play does nothing. The
+song page shows the incoming tempo under `SYNC`, or `--` when no clock arrives. Use
+one clock source: two at once count double.
+
 ## Pads
 
 White notes: the global pattern. Coloured notes: the playhead's own (1 red,
@@ -144,11 +197,11 @@ Then:
 
     export ARM_TOOLCHAIN_DIR="$(ls -d /Applications/STM32CubeIDE.app/Contents/Eclipse/plugins/*gnu-tools-for-stm32*/tools | tail -1)"
     cmake -S . -B build -G Ninja && cmake --build build
-    cc -std=c11 test/test.c src/fugue.c -o /tmp/fuguetest && /tmp/fuguetest
+    test/run.sh
     ./flash.sh
 
 `flash.sh` restarts the OXI ONE in update mode over USB MIDI and uploads the
-build. Patterns are lost, and press Stop first so no note hangs in the synth.
+build. Save first, and press Stop so no note hangs in the synth.
 If the OXI ONE doesn't answer, hold Mute while switching it on and run it again:
 that always works, whatever firmware is installed.
 

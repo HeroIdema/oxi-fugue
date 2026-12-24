@@ -85,11 +85,16 @@ int fugue_value(const fugue_t *f, int head, int step, int lock)
     }
 }
 
-void fugue_lock(fugue_t *f, int head, int step, int lock, int value)
+uint8_t fugue_lock_byte(int lock, int value)
 {
     if (value < lock_min[lock]) value = lock_min[lock];
     if (value > lock_max[lock]) value = lock_max[lock];
-    f->heads[head].locks[step][lock] = (uint8_t)(value + LOCK_ZERO);
+    return (uint8_t)(value + LOCK_ZERO);
+}
+
+void fugue_lock(fugue_t *f, int head, int step, int lock, int value)
+{
+    f->heads[head].locks[step][lock] = fugue_lock_byte(lock, value);
 }
 
 void fugue_unlock(fugue_t *f, int head, int step, int lock) { f->heads[head].locks[step][lock] = 0; }
@@ -155,6 +160,11 @@ static void strike(fugue_t *f, int head, int step, uint16_t degrees)
         f->send((uint8_t)(0x90 | h->channel), (uint8_t)note, velocity);
         ++*held;
         h->sounding[h->sounding_count++] = (uint8_t)note;
+        h->top_note = (uint8_t)note;
+    }
+    if (h->sounding_count) {
+        h->struck_velocity = velocity;
+        h->strikes++;
     }
     uint32_t ticks = (uint32_t)div_ticks[h->division] * (uint32_t)fugue_value(f, head, step, LOCK_GATE) / 100;
     h->off_in = (uint16_t)(ticks ? ticks : 1);

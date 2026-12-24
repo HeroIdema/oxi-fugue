@@ -62,6 +62,8 @@ typedef struct {
     int16_t pos;            /* the step it is on, -1 before the first */
     int8_t bounce;          /* +1 or -1 */
     uint8_t sounding[DEGREES], sounding_count, sounding_channel;
+    uint8_t strikes;        /* counts the steps that played, for the CV outputs */
+    uint8_t top_note, struck_velocity;      /* the highest note of the last one */
     uint16_t off_in;        /* ticks until its notes end */
     uint8_t cc_locked;      /* bit n: controller n is at a lock */
     uint8_t cc_channel;     /* and where that was sent */
@@ -91,6 +93,7 @@ bool fugue_locked(const fugue_t *f, int head, int step, int lock);
 bool fugue_has_locks(const fugue_t *f, int head, int step);
 int fugue_value(const fugue_t *f, int head, int step, int lock);    /* the lock, or else the playhead's own value */
 void fugue_lock(fugue_t *f, int head, int step, int lock, int value);   /* clamped to its range */
+uint8_t fugue_lock_byte(int lock, int value);   /* as in locks[][] */
 void fugue_unlock(fugue_t *f, int head, int step, int lock);
 void fugue_set_cc(fugue_t *f, int head, int i, int number);
 void fugue_set_cc_value(fugue_t *f, int head, int i, int value);    /* sends it too */

@@ -12,10 +12,10 @@ git fetch -q
 SDK=../OXI-ONE-MK1-SDK
 OUT=$(mktemp -d)
 
-cc -std=c11 -O1 test/test.c src/fugue.c -o "$OUT/test" && "$OUT/test"
-cc -std=c11 -O1 -I$SDK/bsp/include -I$SDK/examples/common test/preview.c src/ui.c src/fugue.c -o "$OUT/preview" && "$OUT/preview"
-cmake -S . -B "$OUT/build" -G Ninja -DSDK="$(cd $SDK && pwd)" > "$OUT/build.log"
-cmake --build "$OUT/build" >> "$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
+test/run.sh > "$OUT/test.log" 2>&1 & TESTS=$!
+{ cmake -S . -B "$OUT/build" -G Ninja -DSDK="$(cd $SDK && pwd)" && cmake --build "$OUT/build"; } > "$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; exit 1; }
+wait $TESTS || { cat "$OUT/test.log"; exit 1; }
+cat "$OUT/test.log"
 cp "$OUT/build/oxi_fugue.syx" "$OUT/oxi-fugue-$1.syx"
 
 # The notices of everything that is inside the firmware.
